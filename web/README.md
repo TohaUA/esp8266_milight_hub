@@ -37,26 +37,19 @@ The API client in `web/api` is generated from the openapi spec using `openapi-zo
 openapi-zod-client ../docs/openapi.yaml -o ./api/api-zod.ts --with-description --export-schemas
 ```
 
-## CDN
+## Bundle loading
 
-The compiled javascript bundle in particular is pretty large (~200 KB). The ESP8266 is barely capable of serving it (it takes 5-10s) and there are frequently failures. 
+The compiled javascript bundle is large (~200 KB) and the ESP8266 is slow at serving it (5-10s), with occasional failures.
 
-I've landed on this solution:
+1. A small script embedded in `index.html` (`src/pageload.js`) loads the stylesheet and the bundle from the hub itself, retrying a failed request up to 5 times.
+2. These files are cached indefinitely using a `Cache-Control: max-age=31536000` header.
+3. Filenames contain a content hash so new versions will automatically cache-bust.
 
-1. Serve the compiled files from a jsdelivr github mirror. The web UI will attempt to load the appropriate compiled artifacts from here by default using the appropraite git tag, e.g.:
-   ```
-   https://cdn.jsdelivr.net/gh/TohaUA/esp8266_milight_hub@latest/web/dist/versions/<version>/bundle.js
-   ```
-2. If that fails, some embedded javascript in the web UI will attempt to load the bundle from the ESP8266.
-3. These files are cached indefinitely using a `Cache-Control: max-age=31536000` header.
-4. Filenames for the ESP8266-local files contain a content hash so new versions will automatically cache-bust.
-
-It'd be nice at some point to have CI build the CDN artifacts, but for now I'm just going to check them in.
+The UI used to try a jsdelivr mirror of `dist/versions/<version>/` first. That was removed: the mirrored ref did not exist, and a CDN copy can drift from the firmware it is served for. `dist/versions/` is no longer written by the build.
 
 ## Releasing
 
-To release a new version of the web UI to the CDN, follow these steps:
+The web UI ships inside the firmware:
 
-1. Bump the version in `package.json`.
-2. Run `npm run build`.
-3. Check in the changes to git.
+1. Run `npm run build` (or `pio run`, which does it for you).
+2. Check in the regenerated `dist/*.gz.h` headers at the repository root.

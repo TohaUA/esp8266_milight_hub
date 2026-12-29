@@ -64,9 +64,7 @@ function generateGzippedHeader(inputFile, variableName) {
   console.log(`Generated ${outputFile}.h (${gzippedLength / 1024} KB)`);
 
   const variables = {};
-  variables[`${variableName}:cdn_filename`] = path.basename(inputFile);
   variables[`${variableName}:local_filename`] = serverFilename;
-  variables[`${variableName}:size`] = gzippedLength;
 
   return variables;
 }
@@ -77,12 +75,9 @@ function generateGzippedHeader(inputFile, variableName) {
   fs.mkdirSync("dist/compiled");
 
 // Generate gzipped files and headers
-const version = require("./package.json").version;
 const variables = {
   ...generateGzippedHeader("dist/build/bundle.css", "bundle_css"),
   ...generateGzippedHeader("dist/build/bundle.js", "bundle_js"),
-  "env": process.env.NODE_ENV || "development",
-  "tag": version
 };
 
 let outputHtml = html;
@@ -99,14 +94,7 @@ generateGzippedHeader("dist/build/index.html", "index_html");
 console.log("Finished compiling all files.");
 
 if (process.env.NODE_ENV === "production") {
-  const version = require("./package.json").version;
-  console.log("Creating CDN release...");
-
-  fs.mkdirSync(`dist/versions/${version}`, { recursive: true });
-  for (const file of fs.readdirSync("dist/build")) {
-    fs.copyFileSync(`dist/build/${file}`, `dist/versions/${version}/${file}`);
-  }
-
+  // Copy the headers to where the firmware build includes them from
   for (const file of fs.readdirSync("dist/compiled")) {
     if (file.endsWith(".h")) {
       fs.copyFileSync(`dist/compiled/${file}`, `../dist/${file}`);
