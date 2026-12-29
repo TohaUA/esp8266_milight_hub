@@ -18,11 +18,11 @@ pio run -e nodemcuv2 --target upload --upload-port /dev/cu.usbserial-1120
 # Tests (on-device, requires hardware)
 pio test -e nodemcuv2 --upload-port /dev/cu.usbserial-1120 --test-port /dev/cu.usbserial-1120
 pio test -e esp32 --upload-port /dev/cu.SLAB_USBtoUART --test-port /dev/cu.SLAB_USBtoUART
-# Tests: test/test_embedded/test_embedded.cpp — 8 tests, shared across all envs
+# Tests: test/test_embedded/test_embedded.cpp — 22 tests, shared across all envs
 
 # Web UI
 cd web && npm install && npm run build    # Production (gzips into C++ headers)
-npm run build-dev                          # Dev build with source maps
+npm run build-dev                          # Dev build (still minified, no source maps; does NOT update dist/*.gz.h)
 npm run watch                              # Watch mode
 ```
 
@@ -37,9 +37,9 @@ All endpoints served by `MiLightHttpServer` on port 80. WebSocket on port 81 (st
 | GET | `/` | Serve web UI (gzipped from PROGMEM) |
 | GET | `/settings` | Get settings (passwords redacted to `"***"`) |
 | PUT | `/settings` | Patch settings (JSON merge-patch). `"***"` values are ignored, not saved |
-| POST | `/settings` | Upload raw `config.json` file |
-| GET | `/about` | System info: version, memory, uptime, MQTT status, IP, radio |
-| POST | `/system` | System commands: `{"command":"restart"}` or `{"command":"clear_wifi_config"}` |
+| POST | `/settings` | Upload raw `config.json` file. Passwords given as `"***"` (or omitted) keep their current values |
+| GET | `/about` | System info: firmware, version, variant, IP and WiFi details, reset reason, free heap/stack, flash usage, MQTT status, queue stats |
+| POST | `/system` | System commands: `{"command":"restart"}` or `{"command":"clear_wifi_config"}` (erases WiFi credentials from the SDK store and, in settings, both SSID/password pairs plus static IP and DNS, then restarts into the portal) |
 | GET | `/remote_configs` | List available remote types and their configs |
 | GET | `/gateways` | List all known group states (chunked transfer) |
 | PUT | `/gateways` | Batch update multiple groups |
@@ -53,12 +53,12 @@ All endpoints served by `MiLightHttpServer` on port 80. WebSocket on port 81 (st
 | GET/POST | `/aliases` | List / create aliases |
 | PUT/DELETE | `/aliases/:id` | Update / delete alias by numeric ID |
 | GET/DELETE/POST | `/aliases.bin` | Download / delete / upload binary aliases file |
-| GET | `/backup` | Download full backup (settings + aliases as JSON) |
-| POST | `/backup` | Restore from backup file |
+| GET | `/backup` | Download full backup (settings + aliases as JSON), including all passwords in plaintext |
+| POST | `/backup` | Restore from backup file, then apply the settings. `"***"` passwords keep their current values |
 | POST | `/mqtt/sync` | Force MQTT state sync for all groups |
 | POST | `/firmware` | OTA firmware upload |
 
-**Bulb command JSON** (PUT/POST to gateways): `{"status":"on","level":50,"color":"120,100,100","color_temp":200,"mode":4,"command":"night_mode","transition":{"field":"level","start_value":0,"end_value":100,"duration":2000}}`
+**Bulb command JSON** (PUT/POST to gateways): `{"status":"on","level":50,"color":"120,100,100","color_temp":200,"mode":4,"command":"night_mode","transition":2.5}`. Here `transition` is a duration in seconds (a number); any other type is ignored with a log warning. Field-level transitions with explicit start and end values are created through `POST /transitions`.
 
 ## MQTT
 
@@ -80,13 +80,13 @@ Configurable via settings. Default patterns with variable placeholders:
 - **Inbound**: MQTT message on `mqtt_topic_pattern` → `publishCallback()` → `MiLightClient::update()` → radio TX
 - **Outbound delta**: after any command → publish to `mqtt_update_topic_pattern` (not retained)
 - **Outbound state**: full group state → publish to `mqtt_state_topic_pattern` (retained). Rate-limited by `mqtt_state_rate_limit` (default 500ms) and debounced by `mqtt_debounce_delay` (default 500ms)
-- **Client status**: birth message on connect (`"connected"`), LWT on unclean disconnect (`"disconnected_unclean"`), clean disconnect (`"disconnected_clean"`)
-- **HA Discovery**: publishes to `<home_assistant_discovery_prefix>/light/<alias>/config`. Paced: 1 message per `loop()` iteration via `DiscoveryPacer`. Triggered on MQTT connect and settings save.
+- **Client status**: with `simple_mqtt_client_status` (default true) the payload is the bare string `connected` on connect and `disconnected` for both the LWT and a clean disconnect. With it false, the payload is a JSON object whose `status` field is `connected`, `disconnected_unclean` (LWT) or `disconnected_clean`, plus abbreviated `/about` info
+- **HA Discovery**: publishes to `<home_assistant_discovery_prefix>/light/milight_hub_<ESP_ID>/<device_type>_<hex_device_id>_<group_id>/config` (the alias is deliberately not part of the topic). Paced: 1 message per `loop()` iteration via `DiscoveryPacer`. Triggered on MQTT connect and settings save.
 - **Reconnect sync**: on MQTT reconnect, `bulbStateUpdater->syncAll()` republishes all cached states
 
 ### BulbStateUpdater
 
-Queues dirty bulb IDs in a `CircularBuffer<BulbId, 50>`. Flushes one per `loop()` call when `mqtt_state_rate_limit` has elapsed. Disabled during command processing (`onUpdateBegin`/`onUpdateEnd`) to batch state changes. `syncAll()` marks every cached group as mqtt-dirty.
+Queues dirty bulb IDs in a `CircularBuffer<BulbId, 50>`. Flushes one per `loop()` call when `mqtt_state_rate_limit` has elapsed. Disabled during command processing (`onUpdateBegin`/`onUpdateEnd`) to batch state changes. `syncAll()` does not use the queue: it publishes every cached group immediately in one call, bypassing the rate limit and debounce, and sets no dirty flag (a publish that fails there is not retried).
 
 ## Web UI
 
@@ -104,7 +104,7 @@ Queues dirty bulb IDs in a `CircularBuffer<BulbId, 50>`. Flushes one per `loop()
 
 **Path aliases**: `@/` maps to project root web dirs — `@/components/` → `web/components/`, `@/lib/` → `web/lib/`, `@/api/` → `web/api/`, `@/hooks/` → `web/hooks/` (configured in esbuild and tsconfig).
 
-**Build output**: `web/dist/build/bundle.{js,css}` → `web/inline.js` gzip-compresses → `web/dist/*.gz.h` (C++ byte arrays included in firmware). The `.build_web.py` pre-build script runs `npm install && npm run build` automatically.
+**Build output**: `web/dist/build/bundle.{js,css}` → `web/inline.js` gzip-compresses → `web/dist/compiled/*.gz.h`, which production builds (`npm run build`) copy to the repo-root `dist/*.gz.h`. The firmware includes the repo-root copies (`-I dist`). `npm run build-dev` skips the copy, so it never changes what the firmware ships. The page loader (`web/src/pageload.js`, inlined into `index.html`) fetches both bundles from the hub itself, with retries; there is no CDN. The `.build_web.py` pre-build script runs `npm install && npm run build` automatically.
 
 **Key directories**:
 ```
@@ -114,18 +114,18 @@ web/
   hooks/        — Custom hooks (debounce, rate-limit, toast)
   lib/          — Context providers (light-state, settings, websocket), utils
   src/pages/    — Page components
-  dist/         — Build output (build/, versions/, compiled/, *.gz.h)
+  dist/         — Build output (build/, compiled/*.gz.h); versions/ holds old CDN copies that nothing loads or regenerates
 ```
 
 ## Architecture
 
 ### Build Pipeline
 
-1. `.patch_rf24.py` — patches RF24 1.5.0 `printf_P` macro conflict
-2. `.build_web.py` — runs `npm install && npm run build` in `web/`
-3. `.get_version.py` — derives version from `git describe --always`, passes as `-DMILIGHT_HUB_VERSION`
-4. `web/build.mjs` — esbuild bundles React/TS → `dist/build/bundle.{js,css}`
-5. `web/inline.js` — gzip-compresses → `dist/*.gz.h` C++ headers
+1. `.build_web.py` (pre-build script) — runs `npm install && npm run build` in `web/`, which runs:
+   - `web/build.mjs` — esbuild bundles React/TS → `web/dist/build/bundle.{js,css}`
+   - `web/inline.js` — gzip-compresses → `web/dist/compiled/*.gz.h`, copied to repo-root `dist/*.gz.h` in production builds
+2. `.patch_rf24.py` (pre-build script) — patches RF24 1.5.0 `printf_P` macro conflict
+3. `.get_version.py` (invoked from `build_flags`) — derives version from `git describe --always`, passes as `-DMILIGHT_HUB_VERSION`
 
 ### platformio.ini Structure
 
@@ -163,19 +163,21 @@ main.cpp
 
 ### Flow
 
-`Settings::load()` → reads `/config.json` → `deserializeJson()` → `Settings::patch()` which calls `validate()` then `setIfPresent()` for each field.
+`Settings::load()` → `resetPreservingPasswords()` (every field back to its default except the four passwords) → reads `/config.json` → `deserializeJson()` → `Settings::patch()` which calls `validate()` then `setIfPresent()` for each field. At boot the passwords are empty before the load, so this only matters when `load()` runs on live settings (`POST /settings`, restore).
 
-`Settings::save()` → `Settings::serialize()` → writes to temp file → renames to `/config.json` (atomic).
+`Settings::save()` → `Settings::serialize()` → writes to a temp file → removes `/config.json` → renames the temp file into place. Not strictly atomic: a power loss between the remove and the rename leaves only `/config.json.tmp`.
 
 `GET /settings` → reads `/config.json` from disk → redacts password fields to `"***"` → serves JSON.
 
 `PUT /settings` → `Settings::patch(jsonBody)` → validates → applies. `"***"` values are skipped (not saved) to prevent redaction sentinel from overwriting real passwords. This applies to: `admin_password`, `mqtt_password`, `wifi_password`, `wifi_password_secondary`.
 
+`POST /settings` → the upload is written to `/config.json` as received → `Settings::load()` → `save()`. Because `load()` preserves passwords across its reset, a file carrying `"***"` (a `GET /settings` response uploaded back) or omitting a password key keeps the current password, and the save writes the real value back to disk.
+
 ### Validation (in `Settings::validate()`)
 
 Validated on every `patch()` call. Returns first error as a string, or empty on success.
 
-- **String lengths**: admin_username≤32, admin_password≤64, mqtt_server≤128, mqtt_username≤64, mqtt_password≤128, hostname 1-63, wifi_ssid≤32, wifi_password≤63, IP fields≤15
+- **String lengths**: admin_username≤32, admin_password≤64, mqtt_server≤128, mqtt_username≤64, mqtt_password≤128, hostname 1-63, wifi_ssid≤32, wifi_password≤64 (a raw 64-hex-digit PSK is valid and is what `WiFi.psk()` can return), IP fields≤15
 - **Enums**: radio_interface_type (nRF24, LT8900), wifi_mode (b, g, n), rf24_power_level (MIN, LOW, HIGH, MAX), rf24_listen_channel (LOW, MID, HIGH), led_mode_* (Off, Slow toggle, Fast toggle, Slow blip, Fast blip, Flicker, On)
 - **Ranges**: ce_pin/csn_pin/reset_pin 0-39, led_pin -39 to 39, packet_repeats 1-1000, listen_repeats 0-255, auto_restart_period 0-71582 (minutes), state_flush_interval 0 or 100-3600000 (ms), default_transition_period 100-65535
 - **Cross-field**: wifi_ssid_secondary requires wifi_ssid to be set
@@ -183,9 +185,9 @@ Validated on every `patch()` call. Returns first error as a string, or empty on 
 
 ### Backup/Restore
 
-`GET /backup` → `BackupManager::createBackup()` → serializes `{"settings":{...},"aliases":{...}}` from live memory.
+`GET /backup` → `BackupManager::createBackup()` → serializes `{"settings":{...},"aliases":{...}}` from live memory, with every password in plaintext so that a restore is complete. The `"***"` redaction in `GET /settings` is display hygiene, not access control: with admin auth disabled, anyone on the network can read the backup (and could also redirect MQTT or upload firmware). Set admin credentials to protect it.
 
-`POST /backup` → `BackupManager::restoreBackup()` → resets to defaults, merges aliases into settings JSON, calls `patch()`, saves, reloads.
+`POST /backup` → `BackupManager::restoreBackup()` → `resetPreservingPasswords()`, merges aliases into settings JSON, calls `patch()`, saves, reloads → the settings-saved handler runs (`applySettings()`, restart if WiFi settings changed). A backup edited to carry `"***"` for a password keeps that password from the hub it is restored onto. If `patch()` rejects the backup, settings are reloaded from disk, so a rejected backup changes nothing.
 
 ## Remote Types
 
@@ -199,7 +201,7 @@ Validated on every `patch()` call. Returns first error as a string, or empty on 
 | `REMOTE_TYPE_FUT091` | 5 | `"fut091"` | FUT091Config | `FUT091PacketFormatter` | 4 | Color temp (v2) |
 | `REMOTE_TYPE_FUT020` | 6 | `"fut020"` | FUT020Config | `FUT020PacketFormatter` | 0 | RGB |
 
-All V2 protocol types (rgb_cct, fut089, fut091, fut020) extend `V2PacketFormatter`. The enum order matches `ALL_REMOTES[]` array indexing — do not reorder.
+The V2 protocol types rgb_cct, fut089 and fut091 extend `V2PacketFormatter`. fut020 does not: `FUT020PacketFormatter` extends `FUT02xPacketFormatter`, which extends `PacketFormatter` directly. The enum order matches `ALL_REMOTES[]` array indexing — do not reorder.
 
 ### Radio Configs
 
@@ -221,7 +223,7 @@ Facade over `GroupStateCache` (LRU, `LinkedList`, max 100 entries) and `GroupSta
 
 - `limitedFlush()` — called every `loop()`, persists one dirty entry if `stateFlushInterval` (default 10s) has elapsed
 - On cache eviction, dirty state is persisted before removal
-- **Group 0** (all-group broadcast): state is stored but `get()` returns NULL for group 0 if no state exists (no auto-initialization). Setting group 0 also patches groups 1-N.
+- **Group 0** (all-group broadcast): `get()` has no special case for it. On a cache miss any group, including 0, is loaded from persistence over `GroupState::defaultState()` and cached; `get()` returns NULL only for an unknown remote type. Setting group 0 also patches groups 1-N.
 
 ### Dirty Flags
 
@@ -234,10 +236,9 @@ Two independent flags: `dirty` (needs filesystem flush) and `mqttDirty` (needs M
 | `/config.json` | All settings as JSON (plaintext passwords) | `Settings::save()` |
 | `/aliases.bin` | Binary-encoded group aliases | `Settings::save()` |
 | `/backup.json` | Temporary during restore | `BackupManager` |
-| `/web/index.html` | Web UI (only if uploaded via `/firmware`) | OTA upload |
 | `/group_states/<compactId_hex>` | Binary GroupState (8 bytes) | `GroupStatePersistence` |
 
-ESP32 requires `mkdir()` before creating files in subdirectories. All writes use write-then-rename for atomicity.
+ESP32 requires `mkdir()` before creating files in subdirectories. Settings, aliases and group-state writes go to a temp file that is then renamed into place. Uploads through `POST /settings` and `POST /backup` are written in place.
 
 ## Main Loop Lifecycle
 
@@ -248,13 +249,13 @@ All major objects are raw pointers, heap-allocated, owned by `main.cpp`: `settin
 ### Startup Sequence
 
 1. `setup()`: mount LittleFS → `Settings::load()` → `ESPMH_SETUP_WIFI()` (compile-time credentials if defined) → `applySettings()`
-2. WiFi connect: try primary SSID → try secondary SSID → retry loop or fall through to WiFiManager captive portal (SSID: `ESP<id>`, password: `milightHub`, 180s timeout)
-3. On connect: save portal credentials to settings if first time → `postConnectSetup()`
+2. WiFi connect: try primary SSID → try secondary SSID → retry loop or fall through to WiFiManager captive portal (SSID: `ESP<id>`, password: `milightHub`, 180s timeout, then restart). The portal is non-blocking: `setup()` returns and `loop()` drives it through `wifiManager->process()`, so a wrong password leaves the portal open. While WiFiManager tries submitted credentials, `process()` blocks (up to 5 attempts × 20 s), and the LED and the portal page are frozen for that time
+3. On the first connection, `onWifiConnected()` runs once, from `setup()` or from `loop()` when the portal connects later. A network joined through WiFiManager is written back to settings: a configured SSID joined with a different password gets its password updated; any other network is saved as the primary (`wifi_ssid`/`wifi_password`; the secondary is kept) → `postConnectSetup()`
 4. `postConnectSetup()`: mDNS, SSDP, create `MiLightHttpServer`, register callbacks, start telnet on port 23, init UDP servers
 
 ### `applySettings()` — Destroy and Recreate
 
-Called on startup and after every settings save. Deletes and recreates: `milightClient`, `mqttClient`, `bulbStateUpdater`, `stateStore`, `packetSender`, `radios`. Re-subscribes MQTT, re-inits UDP servers, updates WiFi hostname and PHY mode. If WiFi settings changed, triggers `ESP.restart()`.
+Called on startup and after every settings save over HTTP (`PUT /settings`, `POST /settings`, `POST /backup`, and the alias endpoints, which also save settings). Deletes and recreates: `milightClient`, `mqttClient`, `bulbStateUpdater`, `stateStore`, `packetSender`, `radios`. Re-subscribes MQTT, re-inits UDP servers, updates WiFi hostname and PHY mode. If WiFi settings changed, the HTTP settings-saved handler sets `wifiRestartPending`, and `loop()` calls `ESP.restart()` about a second later, so the HTTP response is sent first.
 
 ### `loop()` Order
 
@@ -269,17 +270,17 @@ Called on startup and after every settings save. Deletes and recreates: `milight
 
 - **Memory**: ESP8266 has 80KB RAM, ~4KB stack. No VLAs with user-controlled sizes. Use `const char*` over `String` in hot paths. `MQTT_MAX_PACKET_SIZE=768`.
 - **ArduinoJson v7**: elastic `JsonDocument`. RichHttpServer still uses deprecated v6 API — suppressed with `-Wno-deprecated-declarations` on ESP32.
-- **Filesystem**: LittleFS on both platforms. ESP32 needs `mkdir()` for subdirs. All writes use write-then-rename.
+- **Filesystem**: LittleFS on both platforms. ESP32 needs `mkdir()` for subdirs. Settings, aliases and group-state writes use write-then-rename; file uploads are written in place.
 - **MQTT**: PubSubClient with 5s socket timeout. Connection attempt throttled to every 5s. Client ID: `milight-hub-<ESP_ID>`.
-- **WiFi**: dual-SSID failover (primary → secondary → retry or portal). Auto-reconnect with exponential-ish backoff. WiFi settings changes trigger full restart.
+- **WiFi**: dual-SSID failover (primary → secondary → retry or portal). Reconnect has no backoff: `loop()` retries on a fixed 5 s interval (three `WiFi.reconnect()` calls, then the other SSID). WiFi settings changes trigger full restart.
 - **Radio**: one-way — no ACK from bulbs. Packet repeats configurable (default 50). Throttling reduces repeats when sending rapidly. `handleListen()` skipped while `packetSender->isSending()`.
 - **Heap monitoring**: warning at <8KB, restart at <4KB (checked every 60s in `loop()`).
 
 ## Common Pitfalls
 
-1. **Web UI must be rebuilt into firmware**: changing `web/src/` requires `npm run build` to regenerate `dist/*.gz.h` headers. The `.build_web.py` pre-build script does this automatically on `pio run`, but only if `node` is available.
+1. **Web UI must be rebuilt into firmware**: changing `web/src/` requires `npm run build` to regenerate `dist/*.gz.h` headers. The `.build_web.py` pre-build script does this automatically on `pio run`, but only if `npm` is on the PATH; if the web build fails it prints a warning and the firmware ships the previously committed headers.
 
-2. **Password redaction round-trip**: `GET /settings` returns `"***"` for passwords. `PUT /settings` with `"***"` values are ignored (not saved). If you change the redaction logic in `serveSettings()`, you must keep the `"***"` skip logic in `Settings::patch()` in sync.
+2. **Password redaction round-trip**: `GET /settings` returns `"***"` for passwords (`GET /backup` does not redact). `PUT /settings` with `"***"` values are ignored (not saved). `POST /settings` and `POST /backup` reset settings first, so they rely on `resetPreservingPasswords()` to keep the current passwords for `"***"` values. If you change the redaction logic in `serveSettings()`, you must keep the `"***"` skip logic in `Settings::patch()` and that reset in sync. Never replace the reset with `settings = Settings()` on live settings.
 
 3. **Remote type enum ordering**: `MiLightRemoteType` enum values are array indices into `MiLightRemoteConfig::ALL_REMOTES[]`. Adding a new type must go at the end with the next sequential value.
 
@@ -287,7 +288,7 @@ Called on startup and after every settings save. Deletes and recreates: `milight
 
 5. **Aliases stored separately**: `groupIdAliases` are in memory as part of `Settings`, but persisted to `/aliases.bin` (binary), not inside `/config.json`. Backup/restore merges them into JSON for portability.
 
-6. **`applySettings()` destroys everything**: after any settings change via HTTP, all radio/MQTT/state objects are deleted and recreated. In-flight packets are lost. This is by design.
+6. **`applySettings()` destroys everything**: after any settings change via HTTP (`PUT /settings`, `POST /settings`, backup restore, alias create/update/delete), all radio/MQTT/state objects are deleted and recreated. In-flight packets are lost. This is by design.
 
 7. **Group 0 semantics**: group 0 means "all groups". Commands to group 0 are broadcast. State for group 0 is tracked but also patches groups 1-N.
 
