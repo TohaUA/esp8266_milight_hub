@@ -54,8 +54,9 @@ BackupManager::RestoreStatus BackupManager::restoreBackup(Settings& settings, St
     return RestoreStatus::MISSING_SETTINGS;
   }
 
-  // Reset settings to defaults and apply from backup
-  settings = Settings();
+  // Reset settings to defaults and apply from backup. Passwords survive the reset, so a
+  // backup edited to carry the "***" sentinel (which patch() skips) does not wipe them.
+  settings.resetPreservingPasswords();
 
   JsonObject settingsObj = doc[F("settings")].as<JsonObject>();
 
@@ -68,6 +69,9 @@ BackupManager::RestoreStatus BackupManager::restoreBackup(Settings& settings, St
   String patchError = settings.patch(settingsObj);
   if (patchError.length() > 0) {
     DebugSerial.printf("ERROR: invalid settings in backup: %s\n", patchError.c_str());
+    // patch() applied nothing, but the reset above already cleared the live settings (auth,
+    // SSIDs, MQTT, aliases). Put back what is on disk so a rejected backup changes nothing.
+    Settings::load(settings);
     return RestoreStatus::INVALID_SETTINGS;
   }
   settings.save();

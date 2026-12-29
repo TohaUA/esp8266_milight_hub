@@ -160,11 +160,11 @@ String Settings::validate(JsonObject obj) const {
     return err;
   if ((err = validateStringLen(obj, FPSTR(SettingsKeys::WIFI_SSID), 32)).length())
     return err;
-  if ((err = validateStringLen(obj, FPSTR(SettingsKeys::WIFI_PASSWORD), 63)).length())
+  if ((err = validateStringLen(obj, FPSTR(SettingsKeys::WIFI_PASSWORD), 64)).length())
     return err;
   if ((err = validateStringLen(obj, FPSTR(SettingsKeys::WIFI_SSID_SECONDARY), 32)).length())
     return err;
-  if ((err = validateStringLen(obj, FPSTR(SettingsKeys::WIFI_PASSWORD_SECONDARY), 63)).length())
+  if ((err = validateStringLen(obj, FPSTR(SettingsKeys::WIFI_PASSWORD_SECONDARY), 64)).length())
     return err;
   if ((err = validateStringLen(obj, FPSTR(SettingsKeys::WIFI_DNS), 15)).length())
     return err;
@@ -607,8 +607,10 @@ bool Settings::load(Settings& settings) {
   bool shouldInit = false;
 
   if (ProjectFS.exists(SETTINGS_FILE)) {
-    // Clear in-memory settings
-    settings = Settings();
+    // Clear in-memory settings. Passwords survive the reset so that a file holding the "***"
+    // sentinel (a GET /settings response uploaded back through POST /settings) does not wipe
+    // them. At boot they are empty anyway.
+    settings.resetPreservingPasswords();
 
     File f = ProjectFS.open(SETTINGS_FILE, "r");
 
@@ -683,6 +685,20 @@ void Settings::save() {
     ProjectFS.remove(ALIASES_FILE);
     ProjectFS.rename("/aliases.bin.tmp", ALIASES_FILE);
   }
+}
+
+void Settings::resetPreservingPasswords() {
+  const String adminPassword = this->adminPassword;
+  const String mqttPassword = this->mqttPassword;
+  const String wifiPassword = this->wifiPassword;
+  const String wifiPasswordSecondary = this->wifiPasswordSecondary;
+
+  *this = Settings();
+
+  this->adminPassword = adminPassword;
+  this->mqttPassword = mqttPassword;
+  this->wifiPassword = wifiPassword;
+  this->wifiPasswordSecondary = wifiPasswordSecondary;
 }
 
 void Settings::serialize(Print& stream, const bool prettyPrint) const {
