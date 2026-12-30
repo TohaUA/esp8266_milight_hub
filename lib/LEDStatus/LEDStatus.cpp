@@ -134,6 +134,15 @@ void LEDStatus::LEDStatus::handle() {
   }
 }
 
+// block for the given time while the LED keeps flashing.  use instead of delay() for long waits
+void LEDStatus::wait(unsigned long durationMs) {
+  const unsigned long start = millis();
+  while (millis() - start < durationMs) {
+    handle();
+    delay(10);
+  }
+}
+
 // helper function to convert an LEDMode enum to a string
 String LEDStatus::LEDModeToString(LEDStatus::LEDMode mode) {
   switch (mode) {

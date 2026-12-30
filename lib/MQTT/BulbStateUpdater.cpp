@@ -7,7 +7,8 @@ BulbStateUpdater::BulbStateUpdater(Settings& settings, MqttClient& mqttClient, G
     stateStore(stateStore),
     lastFlush(0),
     lastQueue(0),
-    enabled(true) {}
+    enabled(true),
+    queueOverflowed(false) {}
 
 void BulbStateUpdater::enable() {
   this->enabled = true;
@@ -18,21 +19,63 @@ void BulbStateUpdater::disable() {
 }
 
 void BulbStateUpdater::enqueueUpdate(BulbId bulbId, GroupState& groupState) {
-  // Deduplicate: skip if already queued
-  for (size_t i = 0; i < staleGroups.size(); i++) {
-    if (staleGroups[i] == bulbId) {
-      lastQueue = millis();
-      return;
+  queueGroup(bulbId);
+
+  // GroupStateStore applies group 0 updates to every group, so their states changed too
+  if (bulbId.groupId == 0) {
+    const MiLightRemoteConfig* config = MiLightRemoteConfig::fromType(bulbId.deviceType);
+
+    if (config != NULL) {
+      for (size_t i = 1; i <= config->numGroups; i++) {
+        BulbId memberId(bulbId.deviceId, i, bulbId.deviceType);
+        GroupState* memberState = stateStore.get(memberId);
+
+        if (memberState != NULL && memberState->isMqttDirty()) {
+          queueGroup(memberId);
+        }
+      }
     }
   }
-  if (staleGroups.isFull()) {
-    DebugSerial.println(F("WARN: MQTT state update queue full, oldest entry dropped"));
-  }
-  staleGroups.push(bulbId);
+
   lastQueue = millis();
 }
 
+void BulbStateUpdater::queueGroup(const BulbId& bulbId) {
+  // Deduplicate: skip if already queued
+  for (size_t i = 0; i < staleGroups.size(); i++) {
+    if (staleGroups[i] == bulbId) {
+      return;
+    }
+  }
+
+  if (staleGroups.isFull()) {
+    if (!queueOverflowed) {
+      DebugSerial.println(F("WARN: MQTT state update queue full, remaining groups will be sent once it drains"));
+    }
+    queueOverflowed = true;
+    return;
+  }
+
+  staleGroups.push(bulbId);
+}
+
+void BulbStateUpdater::requeueDirtyGroups() {
+  queueOverflowed = false;
+
+  ListNode<GroupCacheNode*>* cur = stateStore.getCacheHead();
+  while (cur != NULL && !queueOverflowed) {
+    if (cur->data->state.isMqttDirty()) {
+      queueGroup(cur->data->id);
+    }
+    cur = cur->next;
+  }
+}
+
 void BulbStateUpdater::loop() {
+  if (queueOverflowed && staleGroups.isEmpty()) {
+    requeueDirtyGroups();
+  }
+
   while (canFlush() && staleGroups.size() > 0 && mqttClient.isConnected()) {
     BulbId bulbId = staleGroups.shift();
     GroupState* groupState = stateStore.get(bulbId);

@@ -31,10 +31,17 @@ public:
   ListNode<GroupCacheNode*>* getCacheHead() { return cache.getHead(); }
 
   /*
-   * Flushes all states to persistent storage.  Returns true iff anything was
-   * flushed.
+   * Flushes the first dirty state to persistent storage, if there is one.  Writes
+   * at most one state per call.  Returns true iff anything was flushed.
    */
   bool flush();
+
+  /*
+   * Flushes every dirty state to persistent storage, ignoring the rate limit.
+   * Returns the number of states written.  Blocks for one file write per dirty
+   * state, so only use this before the store is deleted or the device restarts.
+   */
+  size_t flushAll();
 
   /*
    * Flushes at most one dirty state to persistent storage.  Rate limit
@@ -49,6 +56,7 @@ private:
   unsigned long lastFlush;
 
   void trackEviction();
+  void persistNode(GroupCacheNode& node);
 };
 
 #endif

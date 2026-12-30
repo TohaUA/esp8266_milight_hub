@@ -180,14 +180,16 @@ void MqttClient::subscribe() {
   }
 }
 
-void MqttClient::send(const char* topic, const char* message, const bool retain) {
+bool MqttClient::send(const char* topic, const char* message, const bool retain) {
   size_t len = strlen(message);
   size_t topicLen = strlen(topic);
 
   if ((topicLen + len + 10) < MQTT_MAX_PACKET_SIZE) {
     if (!mqttClient.publish(topic, message, retain)) {
       DebugSerial.println(F("WARN: MQTT publish failed"));
+      return false;
     }
+    return true;
   }
   else {
     const uint8_t* messageBuffer = reinterpret_cast<const uint8_t*>(message);
@@ -198,14 +200,17 @@ void MqttClient::send(const char* topic, const char* message, const bool retain)
 
     if (!mqttClient.beginPublish(topic, len, retain)) {
       DebugSerial.println(F("WARN: MQTT beginPublish failed"));
-      return;
+      return false;
     }
+
+    bool success = true;
 
     for (size_t i = 0; i < len; i += MQTT_PACKET_CHUNK_SIZE) {
       size_t toWrite = std::min(static_cast<size_t>(MQTT_PACKET_CHUNK_SIZE), len - i);
       size_t written = mqttClient.write(messageBuffer + i, toWrite);
       if (written != toWrite) {
         DebugSerial.printf("WARN: MQTT write failed mid-publish (wrote %d of %d)\n", written, toWrite);
+        success = false;
         break;
       }
 #ifdef MQTT_DEBUG
@@ -214,6 +219,7 @@ void MqttClient::send(const char* topic, const char* message, const bool retain)
     }
 
     mqttClient.endPublish();
+    return success;
   }
 }
 

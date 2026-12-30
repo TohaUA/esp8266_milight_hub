@@ -33,10 +33,10 @@ void HomeAssistantDiscoveryClient::removeOldDevices(const std::map<uint32_t, Bul
   }
 }
 
-void HomeAssistantDiscoveryClient::removeConfig(const BulbId& bulbId) {
+bool HomeAssistantDiscoveryClient::removeConfig(const BulbId& bulbId) {
   // Remove by publishing an empty message
   String topic = buildTopic(bulbId);
-  mqttClient->send(topic.c_str(), "", true);
+  return mqttClient->send(topic.c_str(), "", true);
 }
 
 void HomeAssistantDiscoveryClient::addConfig(const char* alias, const BulbId& bulbId) {

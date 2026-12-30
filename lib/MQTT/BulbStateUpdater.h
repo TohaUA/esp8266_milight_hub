@@ -18,6 +18,7 @@ class BulbStateUpdater {
 public:
   BulbStateUpdater(Settings& settings, MqttClient& mqttClient, GroupStateStore& stateStore);
 
+  // Updates to group 0 also enqueue the groups it fans out to
   void enqueueUpdate(BulbId bulbId, GroupState& groupState);
   void loop();
   void enable();
@@ -33,6 +34,12 @@ private:
   unsigned long lastQueue;
   bool enabled;
 
+  // Set when a group did not fit in the queue.  Its state is still flagged as MQTT-dirty in the
+  // store, so it's picked up from there once the queue has drained.
+  bool queueOverflowed;
+
+  void queueGroup(const BulbId& bulbId);
+  void requeueDirtyGroups();
   inline void flushGroup(BulbId bulbId, GroupState& state);
   inline bool canFlush() const;
 };
