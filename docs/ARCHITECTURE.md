@@ -1,5 +1,7 @@
 # Architecture Documentation
 
+How the firmware is put together and why. Build commands, settings rules, limits and pitfalls are in [CLAUDE.md](../CLAUDE.md); endpoints and settings are in the [OpenAPI spec](openapi.yaml).
+
 ## System Context
 
 ```
@@ -15,7 +17,7 @@
 |  (Browser)  | 80 |   ESP8266/ESP32   | tcp| (Home Asst.)   |
 +-------------+ 81 |   MiLight Hub    |    +----------------+
                     |                   |
-+-------------+    |   Firmware v2.0   |    +----------------+
++-------------+    |                   |    +----------------+
 | Milight App |<-->|                   |<-->|  Telnet Client |
 | (UDP v5/v6) | udp+-------------------+ 23 | (Debug)        |
 +-------------+                             +----------------+
@@ -31,7 +33,7 @@ The hub replaces a Milight WiFi gateway. It sits between WiFi clients (browser, 
 | WebSocket | 81 | WS | Real-time packet/state broadcast to browser |
 | MQTT | config | TCP | Bidirectional control + state sync with Home Assistant |
 | UDP v5/v6 | config | UDP | Legacy Milight gateway emulation |
-| SSDP | 80 | UDP multicast | UPnP device discovery |
+| SSDP | 1900 | UDP multicast | UPnP device discovery (the description is served over HTTP at `/description.xml`) |
 | mDNS | 5353 | UDP multicast | `milight-hub.local` hostname |
 | Telnet | 23 | TCP | Debug console (`heap`, `status`, `uptime`, `sync`) |
 
@@ -128,7 +130,7 @@ main loop: handleListen()
   |  cycle through radio configs (round-robin)
   v
 RadioSwitchboard::available() + read()
-  |  raw 9-byte packet from NRF24
+  |  raw packet from the radio (6, 7 or 9 bytes, depending on the radio config)
   v
 MiLightRemoteConfig::fromReceivedPacket()
   |  identify remote type
@@ -163,12 +165,12 @@ GroupStateStore (facade)
   +-- GroupStatePersistence (file-per-group)
   |     |  path: /group_states/<compactId_hex>
   |     |  format: 8 bytes raw binary (GroupState::StateData union)
-  |     |  atomic write: .tmp file + rename
+  |     |  write: .tmp file, remove old, rename (see ADR-006)
   |     |
   |     +-- LittleFS
   |
   +-- limitedFlush() (called each loop, rate-limited by stateFlushInterval)
-        |  flushes ONE dirty entry per call
+        |  flushes the most recently used entry, if dirty (entries behind a clean head wait)
         |  default interval: 10 seconds
 ```
 
@@ -203,7 +205,7 @@ loop() {
     bulbStateUpdater->loop()          // Rate-limited MQTT state publish
     discoveryPacer.loop()             // HA discovery (1 per tick)
     udpServers->handleClient()        // UDP gateways
-    discoveryServer->handleClient()   // SSDP discovery
+    discoveryServer->handleClient()   // Milight UDP discovery
     handleListen()                    // Radio RX
     MDNS.update()                     // ESP8266 only
     stateStore->limitedFlush()        // Persist dirty state
@@ -212,7 +214,7 @@ loop() {
     telnet.loop()                     // Debug console
   }
 
-  WiFi reconnection (every 30s if disconnected)
+  WiFi reconnection (every 5s if disconnected, see below)
   Heap monitoring (every 60s, restart if <4KB)
 }
 ```
@@ -224,20 +226,36 @@ loop() {
 - `DiscoveryPacer`: 1 HA discovery message per loop iteration
 - `handleListen()`: skipped while `packetSender->isSending()`
 
+### WiFi connection
+
+```
+setup()
+  |  try primary SSID (20s), then secondary SSID (20s)
+  |
+  +-- connected --------------------------> onWifiConnected()
+  +-- both failed, wifi_portal_on_fail off: wait 5s, try both again
+  +-- both failed, or no SSID saved:       WiFiManager: try the network stored by the SDK, if any,
+            |                              then open the portal (non-blocking)
+            |  loop() drives it through wifiManager->process()
+            +-- joined  --> onWifiConnected(), credentials saved to settings
+            +-- 180s without success --> restart
+
+loop(), connection lost later
+  |  every 5s: WiFi.reconnect(), three times
+  +-- then switch to the other SSID, if there is one, and repeat
+```
+
+`onWifiConnected()` runs once per boot and starts the servers. A changed SSID, WiFi password, static IP setting (address, gateway or netmask), DNS or `wifi_portal_on_fail` restarts the hub. A changed `wifi_mode` or `hostname` does not.
+
 ## Key Constraints
 
-- **ESP8266**: 80KB RAM, 4KB stack, 160MHz single core
-- **ESP32**: 520KB RAM, 8KB stack, 240MHz dual core (but firmware is single-threaded)
-- **Radio**: One-way protocol — no acknowledgment from bulbs
-- **State**: Server-side authoritative — hub tracks what it believes bulb state to be
-- **Web UI**: Entire React app gzipped into C++ byte arrays embedded in firmware
-- **Filesystem**: LittleFS with atomic writes (write-then-rename)
+See [Key Constraints in CLAUDE.md](../CLAUDE.md#key-constraints). The ones that shape the design: about 80 KB of RAM and a 4 KB stack on ESP8266, and a radio protocol without acknowledgments, so the hub only tracks what it believes the bulbs are doing.
 
 ## Architecture Decisions
 
 ### ADR-001: LittleFS over SPIFFS
 - **Decision**: Migrated from SPIFFS to LittleFS
-- **Rationale**: SPIFFS is deprecated, LittleFS supports `rename()` (enables atomic writes), better wear leveling
+- **Rationale**: SPIFFS is deprecated, LittleFS supports `rename()` (enables write-then-rename), better wear leveling
 - **Trade-off**: First boot after migration reformats filesystem (settings lost)
 
 ### ADR-002: ArduinoJson v7
@@ -256,11 +274,11 @@ loop() {
 - **Trade-off**: O(n) lookup instead of O(log n), but n=13 makes linear scan faster in practice
 
 ### ADR-005: DebugSerial wrapper for telnet mirroring
-- **Decision**: All `Serial.print` calls redirected through `DebugSerial` which writes to both Serial and telnet
+- **Decision**: Log output goes through `DebugSerial`, which writes to both Serial and telnet. Exceptions that reach only the serial port: OTA errors (the RichHttpServer library calls `Update.printError(Serial)`), compile-time WiFi setup, the "loaded N aliases" message, and plain `printf` debug output (MQTT, UDP, radio, state)
 - **Rationale**: Remote debugging without physical serial connection
 - **Trade-off**: 256-byte buffer overhead, negligible CPU cost when telnet disconnected
 
-### ADR-006: Atomic writes for state persistence
-- **Decision**: Write to `.tmp` file then `rename()` for both Settings and GroupStatePersistence
-- **Rationale**: Prevents data corruption on power loss (old file intact until rename succeeds)
-- **Trade-off**: Requires LittleFS (SPIFFS doesn't support rename)
+### ADR-006: Write-then-rename for state persistence
+- **Decision**: Write to a `.tmp` file, `remove()` the old file, then `rename()`, for both Settings and GroupStatePersistence
+- **Rationale**: A power loss during the write leaves the old file intact
+- **Trade-off**: Not fully atomic. A power loss between the remove and the rename leaves only the `.tmp` file, which nothing reads back. Write errors are not checked either

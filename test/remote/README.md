@@ -9,6 +9,10 @@ This integration test suite is built using rspec.  It integrates with espMH in a
 1. Install ruby and the bundler gem.
 1. Run `bundle install`.
 
+> **Use a test hub, and add your WiFi network to `settings.json` first** (`wifi_ssid` and `wifi_password`). The tests upload this file, and an upload resets every setting it does not mention, except the four passwords. The example has no `wifi_ssid`, so from the code we expect the hub to drop its network from the settings and restart. It then tries any network the WiFi chip itself has stored, and if that fails it waits in its setup portal.
+>
+> This does not cover `spec/settings_spec.rb`: it also uploads its own files without a network (one with only the admin login, one empty), so the hub can still lose its network during that spec. Be ready to set WiFi up again. None of this has been tried on a device.
+
 ### Running
 
 Run the tests using `bundle exec rspec`.

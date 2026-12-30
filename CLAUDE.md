@@ -26,6 +26,11 @@ npm run build-dev                          # Dev build (still minified, no sourc
 npm run watch                              # Watch mode
 ```
 
+```bash
+# API spec against the code: routes, settings keys, /about fields (needs PyYAML; runs in CI)
+python3 .check_api_spec.py
+```
+
 Debug flags (uncomment in `platformio.ini` `[base]`): `-D DEBUG_PRINTF`, `-D MQTT_DEBUG`, `-D MILIGHT_UDP_DEBUG`, `-D STATE_DEBUG`
 
 ## REST API
@@ -38,10 +43,10 @@ All endpoints served by `MiLightHttpServer` on port 80. WebSocket on port 81 (st
 | GET | `/settings` | Get settings (passwords redacted to `"***"`) |
 | PUT | `/settings` | Patch settings (JSON merge-patch). `"***"` values are ignored, not saved |
 | POST | `/settings` | Upload raw `config.json` file. Passwords given as `"***"` (or omitted) keep their current values |
-| GET | `/about` | System info: firmware, version, variant, IP and WiFi details, reset reason, free heap/stack, flash usage, MQTT status, queue stats |
+| GET | `/about` | System info: firmware, version, variant, IP and WiFi details, reset reason, free heap/stack, filesystem usage (the `flash_*` fields are LittleFS, not program flash), MQTT status, queue stats |
 | POST | `/system` | System commands: `{"command":"restart"}` or `{"command":"clear_wifi_config"}` (erases WiFi credentials from the SDK store and, in settings, both SSID/password pairs plus static IP and DNS, then restarts into the portal) |
-| GET | `/remote_configs` | List available remote types and their configs |
-| GET | `/gateways` | List all known group states (chunked transfer) |
+| GET | `/remote_configs` | List the names of the available remote types (JSON array of strings) |
+| GET | `/gateways` | List the groups that have an alias, with their state (chunked transfer). Groups without an alias are not included |
 | PUT | `/gateways` | Batch update multiple groups |
 | GET/PUT/POST/DELETE | `/gateways/:device_id/:type/:group_id` | CRUD + control a specific bulb group |
 | GET/PUT/POST/DELETE | `/gateways/:device_alias` | Same, using alias name instead of raw IDs |
@@ -55,7 +60,7 @@ All endpoints served by `MiLightHttpServer` on port 80. WebSocket on port 81 (st
 | GET/DELETE/POST | `/aliases.bin` | Download / delete / upload binary aliases file |
 | GET | `/backup` | Download full backup (settings + aliases as JSON), including all passwords in plaintext |
 | POST | `/backup` | Restore from backup file, then apply the settings. `"***"` passwords keep their current values |
-| POST | `/mqtt/sync` | Force MQTT state sync for all groups |
+| POST | `/mqtt/sync` | Publish the MQTT state of every group currently in the in-memory cache (not groups that are only saved on the filesystem). 503 if MQTT is not configured; if it is configured but disconnected, nothing is published although the response is still a success |
 | POST | `/firmware` | OTA firmware upload |
 
 **Bulb command JSON** (PUT/POST to gateways): `{"status":"on","level":50,"color":"120,100,100","color_temp":200,"mode":4,"command":"night_mode","transition":2.5}`. Here `transition` is a duration in seconds (a number); any other type is ignored with a log warning. Field-level transitions with explicit start and end values are created through `POST /transitions`.
@@ -96,20 +101,20 @@ Queues dirty bulb IDs in a `CircularBuffer<BulbId, 50>`. Flushes one per `loop()
 
 **Pages**: `dashboard` (light control cards), `settings` (tabbed: Hardware, Radio, MQTT, Network, State, UDP, System), `sniffer` (live packet viewer via WebSocket)
 
-**API client**: Zodios with Zod schemas (`web/api/api-zod.ts`, auto-generated from OpenAPI). Axios for HTTP.
+**API client**: Zodios with Zod schemas (`web/api/api-zod.ts`, generated from OpenAPI and then edited by hand: do not overwrite it, see `web/README.md`). Axios for HTTP.
 
 **WebSocket**: port 81, JSON messages. State updates broadcast as `{"s":{...state...}}` with normalized fields (STATE, COLOR_MODE, LEVEL, COLOR, KELVIN). Reconnects every 3s. Max 500 messages buffered client-side.
 
 **State management**: React Context providers — `LightProvider` (bulb states), `SettingsProvider` (device settings), `WebSocketProvider` (WS connection). No Redux/Zustand.
 
-**Path aliases**: `@/` maps to project root web dirs — `@/components/` → `web/components/`, `@/lib/` → `web/lib/`, `@/api/` → `web/api/`, `@/hooks/` → `web/hooks/` (configured in esbuild and tsconfig).
+**Path aliases**: `@/` maps to project root web dirs — `@/components/` → `web/components/`, `@/lib/` → `web/lib/`, `@/api/` → `web/api/`, `@/hooks/` → `web/hooks/` (configured only in `web/tsconfig.json` as `@/*` → `./*`; esbuild picks it up from there, `build.mjs` has no alias setting).
 
 **Build output**: `web/dist/build/bundle.{js,css}` → `web/inline.js` gzip-compresses → `web/dist/compiled/*.gz.h`, which production builds (`npm run build`) copy to the repo-root `dist/*.gz.h`. The firmware includes the repo-root copies (`-I dist`). `npm run build-dev` skips the copy, so it never changes what the firmware ships. The page loader (`web/src/pageload.js`, inlined into `index.html`) fetches both bundles from the hub itself, with retries; there is no CDN. The `.build_web.py` pre-build script runs `npm install && npm run build` automatically.
 
 **Key directories**:
 ```
 web/
-  api/          — Zodios API client + Zod schemas (auto-generated)
+  api/          — Zodios API client + Zod schemas (generated, then hand-edited)
   components/   — UI components (ui/ for primitives, light/ for domain)
   hooks/        — Custom hooks (debounce, rate-limit, toast)
   lib/          — Context providers (light-state, settings, websocket), utils
@@ -139,7 +144,7 @@ main.cpp
   +-- MQTT/ --> MiLight/, MiLightState/, Settings/
   +-- MiLight/ --> Radio/, MiLightState/, Settings/, Transitions/, Types/
   +-- Radio/ --> Settings/, Types/
-  +-- MiLightState/ --> Types/, DataStructures/, Environment/
+  +-- MiLightState/ --> MiLight/ (remote configs; circular), Radio/, Types/, DataStructures/, Environment/, Helpers/
   +-- Transitions/ --> DataStructures/, Types/
   +-- Types/, Helpers/, LEDStatus/, SSDP/  (leaf modules)
 ```
@@ -159,7 +164,7 @@ main.cpp
 - **On disk**: `/config.json` (LittleFS) — plaintext, including passwords
 - **In memory**: `Settings` singleton (global in `main.cpp`)
 - **Aliases**: `/aliases.bin` (separate binary file, loaded via `Settings::loadAliases()`)
-- **Backup**: `/backup.json` (temporary during restore)
+- **Backup**: `/backup.json` (temporary, during backup download and restore)
 
 ### Flow
 
@@ -196,10 +201,10 @@ Validated on every `patch()` call. Returns first error as a string, or empty on 
 | `REMOTE_TYPE_RGBW` | 0 | `"rgbw"` | FUT096Config | `RgbwPacketFormatter` | 4 | RGB, brightness |
 | `REMOTE_TYPE_CCT` | 1 | `"cct"` | FUT007Config | `CctPacketFormatter` | 4 | Color temp, brightness (increment only) |
 | `REMOTE_TYPE_RGB_CCT` | 2 | `"rgb_cct"` | FUT092Config | `RgbCctPacketFormatter` | 4 | RGB, color temp, brightness, saturation |
-| `REMOTE_TYPE_RGB` | 3 | `"rgb"` | FUT098Config | `RgbPacketFormatter` | 0 | RGB, brightness |
+| `REMOTE_TYPE_RGB` | 3 | `"rgb"` | FUT098Config | `RgbPacketFormatter` | 0 | RGB, brightness (increment only) |
 | `REMOTE_TYPE_FUT089` | 4 | `"fut089"` | FUT089Config | `FUT089PacketFormatter` | 8 | RGB, color temp, brightness, saturation (8-group) |
 | `REMOTE_TYPE_FUT091` | 5 | `"fut091"` | FUT091Config | `FUT091PacketFormatter` | 4 | Color temp (v2) |
-| `REMOTE_TYPE_FUT020` | 6 | `"fut020"` | FUT020Config | `FUT020PacketFormatter` | 0 | RGB |
+| `REMOTE_TYPE_FUT020` | 6 | `"fut020"` | FUT020Config | `FUT020PacketFormatter` | 0 | RGB, brightness (increment only) |
 
 The V2 protocol types rgb_cct, fut089 and fut091 extend `V2PacketFormatter`. fut020 does not: `FUT020PacketFormatter` extends `FUT02xPacketFormatter`, which extends `PacketFormatter` directly. The enum order matches `ALL_REMOTES[]` array indexing — do not reorder.
 
@@ -219,15 +224,15 @@ Scratchpad tracks increment-only fields (CCT brightness/kelvin) that lack absolu
 
 ### GroupStateStore
 
-Facade over `GroupStateCache` (LRU, `LinkedList`, max 100 entries) and `GroupStatePersistence` (file-per-group on LittleFS, atomic write-then-rename).
+Facade over `GroupStateCache` (LRU, `LinkedList`, max 100 entries) and `GroupStatePersistence` (file-per-group on LittleFS, write-then-rename, not strictly atomic).
 
-- `limitedFlush()` — called every `loop()`, persists one dirty entry if `stateFlushInterval` (default 10s) has elapsed
+- `limitedFlush()` — called every `loop()`. If `stateFlushInterval` (default 10s) has elapsed since the last write, persists the most recently used entry, if it is dirty. It does not search further: dirty entries behind a clean head wait until they are used again or evicted
 - On cache eviction, dirty state is persisted before removal
 - **Group 0** (all-group broadcast): `get()` has no special case for it. On a cache miss any group, including 0, is loaded from persistence over `GroupState::defaultState()` and cached; `get()` returns NULL only for an unknown remote type. Setting group 0 also patches groups 1-N.
 
 ### Dirty Flags
 
-Two independent flags: `dirty` (needs filesystem flush) and `mqttDirty` (needs MQTT publish). Cleared independently by `GroupStatePersistence` and `BulbStateUpdater`.
+Two independent flags: `dirty` (needs filesystem flush) and `mqttDirty` (needs MQTT publish). Cleared independently by `GroupStateStore::flush()` and `BulbStateUpdater`.
 
 ## Files on Device (LittleFS)
 
@@ -235,7 +240,7 @@ Two independent flags: `dirty` (needs filesystem flush) and `mqttDirty` (needs M
 |------|---------|-----------|
 | `/config.json` | All settings as JSON (plaintext passwords) | `Settings::save()` |
 | `/aliases.bin` | Binary-encoded group aliases | `Settings::save()` |
-| `/backup.json` | Temporary during restore | `BackupManager` |
+| `/backup.json` | Temporary, during both backup download and restore (plaintext passwords); removed afterwards | `MiLightHttpServer` |
 | `/group_states/<compactId_hex>` | Binary GroupState (8 bytes) | `GroupStatePersistence` |
 
 ESP32 requires `mkdir()` before creating files in subdirectories. Settings, aliases and group-state writes go to a temp file that is then renamed into place. Uploads through `POST /settings` and `POST /backup` are written in place.
@@ -284,7 +289,7 @@ Called on startup and after every settings save over HTTP (`PUT /settings`, `POS
 
 3. **Remote type enum ordering**: `MiLightRemoteType` enum values are array indices into `MiLightRemoteConfig::ALL_REMOTES[]`. Adding a new type must go at the end with the next sequential value.
 
-4. **Settings patch validates before applying**: `Settings::patch()` calls `validate()` first. If you add a new setting field, add it to both `patch()` (setIfPresent call) and `serialize()`, and add validation if it has constraints.
+4. **Settings patch validates before applying**: `Settings::patch()` calls `validate()` first. If you add a new setting field, add it to both `patch()` (setIfPresent call) and `serialize()`, and add validation if it has constraints. Add it to `docs/openapi.yaml` too.
 
 5. **Aliases stored separately**: `groupIdAliases` are in memory as part of `Settings`, but persisted to `/aliases.bin` (binary), not inside `/config.json`. Backup/restore merges them into JSON for portability.
 

@@ -13,7 +13,7 @@ assignees: ''
    -- Before opening an issue for a setup-related question, please make sure you've run through
    -- the troubleshooting guide, found here:
    --
-   -- https://github.com/sidoh/esp8266_milight_hub/wiki/Troubleshooting
+   -- https://github.com/TohaUA/esp8266_milight_hub/blob/main/docs/troubleshooting.md
    --
    -- If you're still having trouble, please make sure you provide all of the requested information below!
 -->

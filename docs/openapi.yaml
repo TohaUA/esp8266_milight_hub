@@ -1,7 +1,7 @@
 openapi: 3.0.1
 info:
   title: ESP8266 MiLight Hub
-  description: Official documention for MiLight Hub's REST API.
+  description: Official documentation for MiLight Hub's REST API.
   contact:
     email: chris@sidoh.org
   license:
@@ -53,21 +53,45 @@ paths:
             schema:
               $ref: '#/components/schemas/Alias'
       responses:
-        '201':
+        '400':
+          description: A required key is missing or the alias already exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
+        '200':
           description: Alias created successfully
           content:
             application/json:
-              # will only respond with the created ID
               schema:
                 type: object
                 properties:
+                  success:
+                    type: boolean
                   id:
                     type: integer
     get:
       tags:
         - Aliases
-      summary: Get all aliases
+      summary: Get aliases, one page at a time
+      parameters:
+        - name: page
+          in: query
+          description: Page to return, starting at 1.
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: page_size
+          in: query
+          description: Number of aliases per page.
+          schema:
+            type: integer
+            minimum: 1
+            default: 10
       responses:
+        '404':
+          description: Page out of bounds
         '200':
           description: Successful operation
           content:
@@ -109,7 +133,15 @@ paths:
                   type: integer
                 group_id:
                   type: integer
+                device_type:
+                  $ref: '#/components/schemas/RemoteType'
       responses:
+        '404':
+          description: Alias not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
         '200':
           description: Alias updated successfully
           content:
@@ -127,6 +159,12 @@ paths:
           schema:
             type: integer
       responses:
+        '404':
+          description: Alias not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
         '200':
           description: Alias deleted successfully
           content:
@@ -137,7 +175,8 @@ paths:
     get:
       tags:
         - Device Control
-      summary: Download a dump of all aliases and their current states
+      summary: List all aliases and their current states
+      description: Groups without an alias are not included.
       responses:
         '200':
           description: Successful operation
@@ -161,6 +200,12 @@ paths:
               items:
                 $ref: '#/components/schemas/UpdateBatch'
       responses:
+        400:
+          description: The body is not a non-empty array
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
         200:
           description: success
           content:
@@ -173,6 +218,9 @@ paths:
       tags:
         - Aliases
       summary: Download a backup of all aliases in a binary format
+      description: >
+        After `DELETE /aliases.bin` the file does not exist until settings or an alias are saved, or a
+        file is uploaded. Until then, the connection closes without a response.
       responses:
         '200':
           description: Successful operation
@@ -184,7 +232,7 @@ paths:
     post:
       tags:
         - Aliases
-      summary: Upload a backup of all aliases in CSV format
+      summary: Upload a backup of all aliases in the binary format returned by GET
       requestBody:
         required: true
         content:
@@ -196,12 +244,51 @@ paths:
                   type: string
                   format: binary
       responses:
-        '201':
+        '200':
           description: Backup uploaded and aliases restored successfully
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/BooleanResponse'
+    delete:
+      tags:
+        - Aliases
+      summary: Delete all aliases
+      responses:
+        '200':
+          description: All aliases deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
+  /mqtt/sync:
+    post:
+      tags:
+        - System
+      summary: Publish the state of all cached groups to MQTT
+      description: >
+        Publishes the state of every group held in memory (up to 100) at once, bypassing the rate
+        limit. A group is loaded into memory when it is controlled or read, for example by
+        `GET /gateways`. Groups not loaded since the last restart or settings save are not published.
+        This also happens on every MQTT connect.
+      responses:
+        200:
+          description: >
+            Request accepted. If the hub is not connected to the broker, nothing is published. Check
+            `mqtt.connected` in `GET /about`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
+        503:
+          description: MQTT has not been configured since the hub started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
   /about:
     get:
       tags:
@@ -235,7 +322,7 @@ paths:
               application/json:
                 schema:
                   $ref: '#/components/schemas/BooleanResponseWithMessage'
-          201:
+          200:
             description: Backup uploaded and settings restored successfully
             content:
               application/json:
@@ -245,6 +332,7 @@ paths:
       tags:
       - System
       summary: Download a backup of all settings and aliases as JSON
+      description: The file contains every password in plain text.
       responses:
         200:
           description: success
@@ -261,7 +349,7 @@ paths:
         200:
           description: success
           content:
-            applicaiton/json:
+            application/json:
               schema:
                 type: array
                 items:
@@ -278,7 +366,7 @@ paths:
 
         1. `restart`. Restart the ESP8266.
 
-        1. `clear_wifi_config`. Clears on-board wifi information. ESP8266 will reboot and enter wifi config mode.
+        1. `clear_wifi_config`. Erases both saved WiFi networks, the static IP and the DNS server, then reboots into the WiFi setup portal.
 
       requestBody:
         content:
@@ -295,11 +383,12 @@ paths:
                   - clear_wifi_config
       responses:
         200:
-          description: command handled successfully
+          description: command handled successfully.  The body is JSON text sent as `text/plain`.
           content:
-            application/json:
+            text/plain:
               schema:
-                $ref: '#/components/schemas/BooleanResponse'
+                type: string
+                example: '{"success": true}'
         400:
           description: error
           content:
@@ -311,6 +400,7 @@ paths:
       tags:
       - Settings
       summary: Get existing settings
+      description: Passwords that are set are returned as `***`.
       responses:
         200:
           description: success
@@ -322,6 +412,10 @@ paths:
       tags:
       - Settings
       summary: Patch existing settings
+      description: >
+        Only the fields in the request change. A password sent as `***` is ignored. If any field is
+        invalid, nothing is applied. Changing a WiFi setting other than `wifi_mode` restarts the hub about a
+        second later.
       requestBody:
         content:
           application/json:
@@ -334,15 +428,38 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BooleanResponse'
+        400:
+          description: >
+            A field is invalid, and `error` says which one; or the body is empty or not valid JSON, and
+            `error` is an object.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
     post:
       tags:
       - Settings
       summary: Overwrite existing settings with a file
+      description: >
+        Upload a `config.json` file. Fields missing from the file return to their defaults, except
+        passwords: one that is missing or `***` keeps its current value. A file without `wifi_ssid`
+        therefore clears the saved network.
+
+
+        **The file is not checked first, and the response is 200 even if it is bad.** If any field is
+        invalid, the whole file is ignored and every setting except the passwords returns to its
+        default. That includes the admin username, so the login is switched off. If the file is not
+        valid JSON, the same happens and the passwords are lost too at the next restart. Use PUT to
+        have the fields validated.
       requestBody:
         content:
-          application/json:
+          multipart/form-data:
             schema:
-              $ref: '#/components/schemas/Settings'
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
       responses:
         200:
           description: success
@@ -357,11 +474,18 @@ paths:
       - Raw Packet Handling
       summary: Read a packet from a specific remote
       description:
-        Read a packet from the given remote type.  Does not return a response until a packet is read.
-        If `remote-type` is unspecified, will read from all remote types simultaneously.
+        Read a packet using the radio configuration of the given remote type.  `rgb_cct`, `fut089` and
+        `fut091` share a configuration, so asking for one of them can return a packet from another.
+        Waits up to 30 seconds.  Use `/gateway_traffic` to listen for all remote types.
       parameters:
         - $ref: '#/components/parameters/RemoteType'
       responses:
+        408:
+          description: No packet was received within 30 seconds
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
         200:
           description: success
           content:
@@ -374,8 +498,14 @@ paths:
       - Raw Packet Handling
       summary: Read a packet from any remote
       description:
-        Read a packet from any remote type.  Does not return a response until a packet is read.
+        Read a packet from any remote type.  Waits up to 30 seconds.
       responses:
+        408:
+          description: No packet was received within 30 seconds
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
         200:
           description: success
           content:
@@ -393,18 +523,27 @@ paths:
       summary:
         Get device state
       description:
-        If `blockOnQueue` is provided, a response will not be returned until any unprocessed
+        If `blockOnQueue` is `true`, a response will not be returned until any unprocessed
         packets in the command queue are finished sending.
       parameters:
         - $ref: '#/components/parameters/BlockOnQueue'
+        - $ref: '#/components/parameters/StateResponseFormat'
       responses:
+        400:
+          description: Unknown remote type
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
         200:
           description: success
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GroupState'
-    put:
+                oneOf:
+                  - $ref: '#/components/schemas/GroupState'
+                  - $ref: '#/components/schemas/NormalizedGroupState'
+    put: &updateGroup
       tags:
         - Device Control
       summary:
@@ -418,7 +557,9 @@ paths:
         `blockOnQueue` is false or not provided, a simple response indicating success will be
         returned.
 
-        if `fmt` is set to `normalized`, the response will be in normalized format.
+        if `blockOnQueue` is true and `fmt` is set to `normalized`, the returned state will be in
+        normalized format.  If the path addresses more than one group, only a success response is
+        returned.
       parameters:
         - $ref: '#/components/parameters/BlockOnQueue'
         - $ref: '#/components/parameters/StateResponseFormat'
@@ -431,7 +572,7 @@ paths:
                 - $ref: '#/components/schemas/GroupStateCommands'
       responses:
         400:
-          description: error with request
+          description: error with request.  If the body is not valid JSON, it may contain no `error`.
           content:
             application/json:
               schema:
@@ -446,16 +587,24 @@ paths:
                   - $ref: '#/components/schemas/BooleanResponse'
                   - $ref: '#/components/schemas/GroupState'
                   - $ref: '#/components/schemas/NormalizedGroupState'
+    # POST and PUT share one handler
+    post: *updateGroup
     delete:
       tags:
         - Device Control
       summary:
         Delete kept state
       description:
-        Usets all known values for state fields for the corresponding device.  If MQTT is
+        Unsets all known values for state fields for the corresponding device.  If MQTT is
         configured, the retained state message corresponding to this device will also be
         deleted.
       responses:
+        400:
+          description: Unknown remote type
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
         200:
           description: success
           content:
@@ -469,6 +618,9 @@ paths:
       tags:
         - Device Control by Alias
       summary: Get device state by alias
+      parameters:
+        - $ref: '#/components/parameters/BlockOnQueue'
+        - $ref: '#/components/parameters/StateResponseFormat'
       responses:
         404:
           description: provided device alias does not exist
@@ -477,8 +629,10 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GroupState'
-    put:
+                oneOf:
+                  - $ref: '#/components/schemas/GroupState'
+                  - $ref: '#/components/schemas/NormalizedGroupState'
+    put: &updateGroupByAlias
       tags:
         - Device Control by Alias
       summary: Patch device state by alias
@@ -493,8 +647,10 @@ paths:
                 - $ref: '#/components/schemas/GroupState'
                 - $ref: '#/components/schemas/GroupStateCommands'
       responses:
+        404:
+          description: provided device alias does not exist
         400:
-          description: error with request
+          description: error with request.  If the body is not valid JSON, it may contain no `error`.
           content:
             application/json:
               schema:
@@ -508,15 +664,19 @@ paths:
                   - $ref: '#/components/schemas/BooleanResponse'
                   - $ref: '#/components/schemas/GroupState'
                   - $ref: '#/components/schemas/NormalizedGroupState'
+    # POST and PUT share one handler
+    post: *updateGroupByAlias
     delete:
       tags:
         - Device Control by Alias
       summary: Delete kept state for alias
       description:
-        Usets all known values for state fields for the corresponding device.  If MQTT is
+        Unsets all known values for state fields for the corresponding device.  If MQTT is
         configured, the retained state message corresponding to this device will also be
         deleted.
       responses:
+        404:
+          description: provided device alias does not exist
         200:
           description: success
           content:
@@ -548,10 +708,16 @@ paths:
                   description: Number of repeated packets to send
                   example: 50
       responses:
+        400:
+          description: Unknown remote type
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
         200:
             description: success
             content:
-              applicaiton/json:
+              application/json:
                 schema:
                   $ref: '#/components/schemas/BooleanResponse'
 
@@ -567,9 +733,12 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/TransitionData'
+                type: object
+                properties:
+                  transitions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/TransitionData'
     post:
       tags:
         - Transitions
@@ -579,8 +748,10 @@ paths:
           application/json:
             schema:
               allOf:
-                - $ref: '#/components/schemas/TransitionData'
+                - $ref: '#/components/schemas/TransitionArgs'
                 - $ref: '#/components/schemas/BulbId'
+                - type: object
+                  required: [field, end_value]
       responses:
         400:
           description: error
@@ -638,6 +809,9 @@ paths:
         - System
       summary:
         Update firmware
+      description: >
+        The hub restarts after the upload, whether or not the update succeeded. If the update failed,
+        the connection closes without a response.
       requestBody:
         description: Firmware file
         content:
@@ -650,9 +824,11 @@ paths:
                   format: binary
       responses:
         200:
-          description: success
-        500:
-          description: server error
+          description: Update successful
+          content:
+            text/plain:
+              schema:
+                type: string
 components:
   parameters:
     DeviceAlias:
@@ -665,7 +841,7 @@ components:
     StateResponseFormat:
       name: fmt
       in: query
-      description: If set to `normalized`, the response will be in normalized format.
+      description: If set to `normalized`, the returned state will be in normalized format.  Updates only return state when `blockOnQueue` is true and a single group is addressed.
       schema:
         type: string
         enum:
@@ -704,7 +880,7 @@ components:
     RemoteType:
       name: remote-type
       in: path
-      description: Type of remote to read a packet from.  If unspecified, will read packets from all remote types.
+      description: Remote type
       schema:
         $ref: '#/components/schemas/RemoteType'
       required: true
@@ -796,7 +972,7 @@ components:
         - toggle
       example: pair
       description: >
-        Commands that affect a given group.  Descriptiosn follow:
+        Commands that affect a given group.  Descriptions follow:
 
         * `pair`. Emulates the pairing process. Send this command right as you connect an unpaired bulb and it will pair with the device ID being used.
 
@@ -806,7 +982,7 @@ components:
 
         * `night_mode`.  Most devices support a "night mode," which has LEDs turned to a very dim setting -- lower than brightness 0.
 
-        * `level_up`. Turns down the brightness. Not all dimmable bulbs support this command.
+        * `level_up`. Turns up the brightness. Not all dimmable bulbs support this command.
 
         * `level_down`. Turns down the brightness. Not all dimmable bulbs support this command.
 
@@ -839,13 +1015,14 @@ components:
       description: >
         If transitioning 'status':
         * If transitioning to 'OFF', will fade to 0 brightness and then turn off.
-        * If transitioning to 'ON', will turn on, set brightness to 0, and fade to brightness 100.
+        * If transitioning to 'ON', will turn on and fade from the last known brightness (0 if unknown) to brightness 100.  `start_value` is ignored.
     TransitionValue:
       oneOf:
         - type: integer
         - type: string
-          pattern: '[0-9]{1,3},[0-9]{1,3},[0-9]{1,3}'
-      description: Either an int value or a color
+          pattern: '^([0-9]{1,3},[0-9]{1,3},[0-9]{1,3}|#[a-fA-F0-9]{6})$'
+        - $ref: '#/components/schemas/State'
+      description: An integer, a color, or `ON`/`OFF` when the field is `status`.  Do not send a number for `status`.
     TransitionArgs:
       type: object
       properties:
@@ -858,42 +1035,65 @@ components:
         duration:
           type: number
           format: float
-          description: Duration of transition, measured in seconds
+          description: Duration of transition, measured in seconds.  Defaults to 10.
         period:
           type: integer
           description: Length of time between updates in a transition, measured in milliseconds
     TransitionData:
-      allOf:
-        - $ref: '#/components/schemas/TransitionArgs'
-        - type: object
-          properties:
-            id:
-              readOnly: true
-              type: integer
-            last_sent:
-              readOnly: true
-              type: integer
-              description: Timestamp since last update was sent.
-            bulb:
-              readOnly: true
-              allOf:
-                - $ref: '#/components/schemas/BulbId'
-            type:
-              readOnly: true
-              description: >
-                Specifies whether this is a simple field transition, or a color transition.
-              type: string
-              enum:
-                - field
-                - color
-            current_value:
-              readOnly: true
-              allOf:
-                - $ref: '#/components/schemas/TransitionValue'
-            end_value:
-              readOnly: true
-              allOf:
-                - $ref: '#/components/schemas/TransitionValue'
+      type: object
+      description: An active transition, as returned by the hub.  Which fields are present depends on `type`.
+      properties:
+        id:
+          type: integer
+        type:
+          type: string
+          enum:
+            - field
+            - color
+            - change_on_finish
+          description: >
+            `field` is a simple field transition (returns `field`, `current_value`, `end_value`, `step_size`).
+            `color` is a color transition (returns `current_color`, `end_color`, `step_sizes`).
+            `change_on_finish` is a fade to OFF (returns `field`, `value`, and the inner transition in `child`).
+        bulb:
+          $ref: '#/components/schemas/BulbId'
+        period:
+          type: integer
+          description: Length of time between updates, measured in milliseconds
+        last_sent:
+          type: integer
+          description: Hub uptime, in milliseconds, when the last update was sent.  0 if none has been sent yet.
+        field:
+          $ref: '#/components/schemas/TransitionField'
+        current_value:
+          type: integer
+        end_value:
+          type: integer
+        step_size:
+          type: integer
+        current_color:
+          type: array
+          items:
+            type: integer
+          minItems: 3
+          maxItems: 3
+        end_color:
+          type: array
+          items:
+            type: integer
+          minItems: 3
+          maxItems: 3
+        step_sizes:
+          type: array
+          items:
+            type: integer
+          minItems: 3
+          maxItems: 3
+        value:
+          type: integer
+        child:
+          type: object
+          description: Type-specific fields of the inner transition
 
     BulbId:
       type: object
@@ -901,7 +1101,7 @@ components:
         device_id:
           type: integer
           minimum: 0
-          maximum: 65536
+          maximum: 65535
           example: 1234
         group_id:
           type: integer
@@ -927,7 +1127,10 @@ components:
                   enum:
                     - transition
                 args:
-                  $ref: '#/components/schemas/TransitionArgs'
+                  allOf:
+                    - $ref: '#/components/schemas/TransitionArgs'
+                    - type: object
+                      required: [field, end_value]
         commands:
           type: array
           items:
@@ -966,8 +1169,6 @@ components:
       type: object
       description: Group state with a static set of fields
       properties:
-        alias:
-          type: string
         state:
           $ref: '#/components/schemas/State'
         color:
@@ -1018,7 +1219,10 @@ components:
           type: integer
           minimum: 0
           maximum: 100
-          description: Color saturation.  Will normally change bulb to color mode.
+          description: >
+            Color saturation.  Only works in color mode and does not leave the bulb in it.  Send `hue` or
+            `color` as well if the bulb may be in another mode.  With `enable_automatic_mode_switching`,
+            the hub switches to color mode for the change and then back.
         kelvin:
           type: integer
           minimum: 0
@@ -1040,7 +1244,7 @@ components:
         color:
           oneOf:
             - type: string
-              pattern: '[0-9]{1,3},[0-9]{1,3},[0-9]{1,3}'
+              pattern: '^([0-9]{1,3},[0-9]{1,3},[0-9]{1,3}|#[a-fA-F0-9]{6})$'
               example: '255,255,0'
             - type: object
               properties:
@@ -1070,9 +1274,8 @@ components:
           example: 170
         effect:
           type: string
-          enum:
-            - night_mode
-            - white_mode
+          description: One of `night_mode`, `white_mode`, or a party mode ID as a string, such as `"3"`.
+          example: night_mode
         transition:
           type: number
           description: >
@@ -1100,13 +1303,13 @@ components:
     LedMode:
       type: string
       enum:
-      - Off
+      - "Off"
       - Slow toggle
       - Fast toggle
       - Slow blip
       - Fast blip
       - Flicker
-      - On
+      - "On"
     GroupStateField:
       type: string
       enum:
@@ -1138,7 +1341,7 @@ components:
 
         * `kelvin / color_temp` - [0, 100] and [153, 370] scales for the same value.  The later's unit is mireds.
 
-        * `bulb_mode` - what mode the bulb is in: white, rgb, etc.
+        * `bulb_mode` - what mode the bulb is in: `white`, `color`, `scene` or `night`.
 
         * `color` / `computed_color` - behaves the same when bulb is in rgb mode.  `computed_color` will send RGB = 255,255,255 when in white mode.  This is useful for HomeAssistant where it always expects the color to be set.
 
@@ -1171,19 +1374,19 @@ components:
           maxLength: 64
         ce_pin:
           type: integer
-          description: CE pin to use for SPI radio (nRF24, LT8900)
+          description: CE pin to use with nRF24.  With LT8900 this is the PKT (packet flag) pin.
           default: 4
           minimum: 0
           maximum: 39
         csn_pin:
           type: integer
-          description: CSN pin to use with nRF24
+          description: CSN (chip select) pin to use for SPI radio (nRF24, LT8900).  The default is 15 on ESP8266 and 5 on ESP32.
           default: 15
           minimum: 0
           maximum: 39
         reset_pin:
           type: integer
-          description: Reset pin to use with LT8900
+          description: Reset pin to use with LT8900.  0 disables the hardware reset.
           default: 0
           minimum: 0
           maximum: 39
@@ -1212,14 +1415,9 @@ components:
           minimum: 0
           maximum: 71582
         mqtt_server:
-          description: MQTT server to connect to. Can contain port number in the form 'mqtt-hostname:1883'. Leave empty to disable MQTT.
+          type: string
+          description: MQTT server to connect to. Can contain port number in the form 'mqtt-hostname:1883'. Set to an empty string to disable MQTT.
           maxLength: 128
-          oneOf:
-            - type: string
-              format: hostname
-            - type: string
-              maxLength: 0
-          nullable: true
         mqtt_username:
           type: string
           description: If specified, use this username to authenticate with the MQTT server.
@@ -1235,7 +1433,7 @@ components:
           maxLength: 128
         mqtt_update_topic_pattern:
           type: string
-          description: Topic pattern individual intercepted commands will be sent to.  More detail on the format in README.
+          description: Topic pattern each individual command is published to, both commands sent by the hub and commands intercepted from remotes.  Leave empty to disable.  More detail on the format in README.
           example: milight/updates/:device_id/:device_type/:group_id
           maxLength: 128
         mqtt_state_topic_pattern:
@@ -1250,7 +1448,7 @@ components:
           maxLength: 128
         mqtt_retain:
           type: boolean
-          description: If true, messages sent to state and client status topics will be published with the retain flag.
+          description: If true, messages sent to the state topic are published with the retain flag.  Client status messages are always retained.
           default: true
         simple_mqtt_client_status:
           type: boolean
@@ -1273,7 +1471,10 @@ components:
           default: 3
         state_flush_interval:
           type: integer
-          description: Controls how many miliseconds must pass between states being flushed to persistent storage.  0 to disable, minimum 100 if enabled.
+          description: >
+            Minimum number of milliseconds between writes of changed state to flash.  Must be 0 or
+            100-3600000.  0 does not disable writes. It removes the delay, so changes are written as soon
+            as possible, which wears the flash.
           default: 10000
         mqtt_state_rate_limit:
           type: integer
@@ -1311,20 +1512,20 @@ components:
         enable_automatic_mode_switching:
           type: boolean
           description:
-            When making updates to hue or white temperature in a different bulb mode, switch back to the original bulb mode after applying the setting change.
+            When white temperature or saturation is changed while the bulb is in a different mode, switch back to the original mode afterwards.  Applies to `rgb_cct` and `fut089` only.  Changing only the hue leaves the bulb in color mode.
           default: false
         led_mode_wifi_config:
           $ref: '#/components/schemas/LedMode'
           description: LED mode when connecting to WiFi
         led_mode_wifi_failed:
           $ref: '#/components/schemas/LedMode'
-          description: LED mode when WiFi connection fails
+          description: LED mode when the WiFi setup portal times out, just before the hub restarts.  Currently has no visible effect, because the LED stays off until the restart.
         led_mode_operating:
           $ref: '#/components/schemas/LedMode'
           description: LED mode when operating normally
         led_mode_packet:
           $ref: '#/components/schemas/LedMode'
-          description: LED mode when packets are being sent
+          description: LED mode when a packet has been sent or received
         led_mode_packet_count:
           type: integer
           description: Number of times the LED will flash when packets are changing
@@ -1361,6 +1562,30 @@ components:
           type: string
           format: ipv4
           description: If specified along with static IP, the netmask to use
+        wifi_ssid:
+          type: string
+          description: Primary WiFi SSID
+          maxLength: 32
+        wifi_password:
+          type: string
+          description: Primary WiFi password
+          maxLength: 64
+        wifi_ssid_secondary:
+          type: string
+          description: Fallback WiFi SSID (used when primary fails).  Requires `wifi_ssid`.
+          maxLength: 32
+        wifi_password_secondary:
+          type: string
+          description: Fallback WiFi password
+          maxLength: 64
+        wifi_dns:
+          type: string
+          description: DNS server IP address.  Only used together with a static IP.
+          maxLength: 15
+        wifi_portal_on_fail:
+          type: boolean
+          description: Enter WiFi setup portal on boot if both WiFi networks fail to connect. When disabled, retries forever.
+          default: true
         packet_repeats_per_loop:
           type: integer
           default: 10
@@ -1379,7 +1604,7 @@ components:
             - g
             - n
           description: Forces WiFi into the spcified mode.  Try using B or G mode if you are having stability issues. Changing this may cause the device to momentarily lose connection to the network.
-          default: n
+          default: g
         rf24_channels:
           type: array
           items:
@@ -1387,6 +1612,14 @@ components:
           description: Defines which channels we send on.  Each remote type has three channels.  We can send on any subset of these.
           minItems: 1
           maxItems: 3
+        device_ids:
+          type: array
+          description: List of device IDs.
+          maxItems: 256
+          items:
+            type: integer
+            minimum: 0
+            maximum: 65535
         gateway_configs:
           type: array
           items:
@@ -1395,7 +1628,7 @@ components:
               type: integer
           description: "List of UDP servers, stored as 3-long arrays.  Elements are 1) remote ID to bind to, 2) UDP port to listen on, 3) protocol version (5 or 6)"
           example:
-            - [[1234, 5555, 6]]
+            - [1234, 5555, 6]
         group_state_fields:
           type: array
           items:
@@ -1405,11 +1638,11 @@ components:
           description: |
             DEPRECATED (use /aliases routes instead)
             
-            Keys are aliases, values are 3-long arrays with same schema as items in 'device_ids'.
+            Keys are aliases, values are 3-long arrays: [device_type, device_id, group_id].  Replaces all existing aliases.
           deprecated: true
           example:
-            alias1: [1234, 'rgb_cct', 1]
-            alias2: [1234, 'rgb_cct', 2]
+            alias1: ['rgb_cct', 1234, 1]
+            alias2: ['rgb_cct', 1234, 2]
         default_transition_period:
           type: integer
           description: |
@@ -1453,14 +1686,21 @@ components:
             bedroom: ["rgb_cct", 1234, 2]
     BooleanResponse:
       type: object
-      required:
-      - success
       properties:
         success:
           type: boolean
+          description: True on success.  Some error responses omit it and contain only `error`, so check the HTTP status.
         error:
-          type: string
-          description: If an error occurred, message specifying what went wrong
+          description: If an error occurred, what went wrong
+          oneOf:
+            - type: string
+            - type: object
+              description: Can be returned when the request body is not valid JSON
+              properties:
+                message:
+                  type: string
+                id:
+                  type: string
     BooleanResponseWithMessage:
       type: object
       required:
@@ -1479,9 +1719,27 @@ components:
           description: Always set to 'milight-hub'
         version:
           type: string
-          description: Semver version string
+          description: Firmware version from `git describe`.  A release tag such as `2.1.2`, or `2.1.2-9-g7a5c6a1` for a build between releases.  Can be a bare commit hash or `UNKNOWN`.
         ip_address:
           type: string
+        wifi_ssid:
+          type: string
+          description: Currently connected WiFi SSID
+        wifi_rssi:
+          type: integer
+          description: WiFi signal strength in dBm
+        wifi_gateway:
+          type: string
+          description: WiFi gateway IP address
+        wifi_subnet:
+          type: string
+          description: WiFi subnet mask
+        wifi_dns:
+          type: string
+          description: WiFi DNS server IP address
+        wifi_mac:
+          type: string
+          description: WiFi MAC address
         reset_reason:
           type: string
           description: Reason the system was last rebooted
@@ -1495,6 +1753,18 @@ components:
         arduino_version:
           type: string
           description: Version of Arduino SDK firmware was built with
+        free_stack:
+          type: integer
+          description: Lowest amount of free stack since boot (measured in bytes)
+        flash_used:
+          type: integer
+          description: Space used in the settings filesystem (measured in bytes)
+        flash_total:
+          type: integer
+          description: Size of the settings filesystem (measured in bytes)
+        flash_pct_free:
+          type: integer
+          description: Percentage of the settings filesystem that is free
         queue_stats:
           type: object
           properties:
@@ -1503,7 +1773,7 @@ components:
               description: Number of enqueued packets to be sent
             dropped_packets:
               type: integer
-              description: Number of packets that have been dropped since last reboot
+              description: Number of packets dropped since the last reboot or settings change (including alias changes)
         mqtt:
           type: object
           properties:
