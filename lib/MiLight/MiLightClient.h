@@ -47,8 +47,11 @@ public:
 
   typedef std::function<void(void)> EventHandler;
 
-  void prepare(const MiLightRemoteConfig* remoteConfig, const uint16_t deviceId = -1, const uint8_t groupId = -1);
-  void prepare(const MiLightRemoteType type, const uint16_t deviceId = -1, const uint8_t groupId = -1);
+  // Select the bulb that the following commands are sent to.  Returns false if the remote type
+  // is unknown.  In that case no bulb is selected, and commands are ignored until the next
+  // successful call.
+  bool prepare(const MiLightRemoteConfig* remoteConfig, const uint16_t deviceId = -1, const uint8_t groupId = -1);
+  bool prepare(const MiLightRemoteType type, const uint16_t deviceId = -1, const uint8_t groupId = -1);
 
   void setResendCount(const unsigned int resendCount);
   bool available();
@@ -94,6 +97,10 @@ public:
   void handleTransition(GroupStateField field, JsonVariant value, float duration, int16_t startValue = FETCH_VALUE_FROM_STATE);
   void handleEffect(const String& effect);
 
+  // Field to transition when a command has both the given key and "transition".  Returns UNKNOWN
+  // if the key can't be transitioned, and has to be applied directly instead.
+  static GroupStateField getTransitionField(const char* fieldName);
+
   void onUpdateBegin(EventHandler handler);
   void onUpdateEnd(EventHandler handler);
 
@@ -124,6 +131,9 @@ protected:
   RadioSwitchboard& radioSwitchboard;
   std::vector<std::shared_ptr<MiLightRadio>> radios;
   std::shared_ptr<MiLightRadio> currentRadio;
+
+  // currentRemote and currentState are either both set, or both null (no bulb selected).
+  // See prepare.
   const MiLightRemoteConfig* currentRemote;
 
   EventHandler updateBeginHandler;
@@ -138,6 +148,7 @@ protected:
   // If set, override the number of packet repeats used.
   size_t repeatsOverride;
 
+  bool isPrepared() const;
   void flushPacket();
 };
 

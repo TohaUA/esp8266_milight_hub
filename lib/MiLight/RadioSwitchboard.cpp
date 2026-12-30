@@ -59,8 +59,11 @@ size_t RadioSwitchboard::read(uint8_t* packet) {
     return 0;
   }
 
-  size_t length;
-  currentRadio->read(packet, length);
+  // In: capacity of the packet buffer. Out: number of bytes copied into it.
+  size_t length = MILIGHT_MAX_PACKET_LENGTH;
+  if (currentRadio->read(packet, length) < 0) {
+    return 0;
+  }
 
   return length;
 }

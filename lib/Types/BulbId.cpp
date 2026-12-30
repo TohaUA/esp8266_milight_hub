@@ -59,20 +59,39 @@ void BulbId::serialize(JsonArray json) const {
   json.add(groupId);
 }
 
-// reads a BulbId in the format of "deviceType,deviceId,groupId"
-void BulbId::load(Stream &stream) {
+// reads a BulbId in the format of "deviceType\0deviceId\0groupId\0"
+bool BulbId::load(Stream &stream) {
   String typeStr;
+  bool terminated = false;
   for (size_t i = 0; i < 20 && stream.available(); i++) {
     char c = stream.read();
-    if (c == '\0') break;
+    if (c == '\0') {
+      terminated = true;
+      break;
+    }
     typeStr += c;
   }
+  if (!terminated) {
+    return false;
+  }
+
   deviceType = MiLightRemoteTypeHelpers::remoteTypeFromString(typeStr);
+
   deviceId = stream.parseInt();
+  if (stream.read() != 0) {
+    return false;
+  }
+
+  if (stream.available() <= 0) {
+    return false;
+  }
   groupId = stream.parseInt();
+
+  // An uploaded file can end without the last terminator
+  return stream.available() <= 0 || stream.read() == 0;
 }
 
-// writes a BulbId in the format of "deviceType,deviceId,groupId"
+// writes a BulbId in the format of "deviceType\0deviceId\0groupId\0"
 void BulbId::dump(Stream &stream) const {
   stream.print(MiLightRemoteTypeHelpers::remoteTypeToString(deviceType));
   stream.print(static_cast<char>(0));

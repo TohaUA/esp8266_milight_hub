@@ -357,8 +357,13 @@ int LT8900MiLightRadio::read(uint8_t frame[], size_t &frame_length)
   int packetSize = iReadRXBuffer(buf, MILIGHT_MAX_PACKET_LENGTH);
 
   if (packetSize > 0) {
-    frame_length = packetSize;
-    memcpy(frame, buf, packetSize);
+    // frame_length holds the capacity of frame on entry
+    if (frame_length > static_cast<size_t>(packetSize)) {
+      frame_length = packetSize;
+    }
+    memcpy(frame, buf, frame_length);
+  } else {
+    frame_length = 0;
   }
 
   vResumeRX();

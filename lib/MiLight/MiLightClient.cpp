@@ -66,9 +66,11 @@ MiLightClient::MiLightClient(
   Settings& settings,
   TransitionController& transitions
 ) : radioSwitchboard(radioSwitchboard)
+  , currentRemote(nullptr)
   , updateBeginHandler(NULL)
   , updateEndHandler(NULL)
   , stateStore(stateStore)
+  , currentState(nullptr)
   , settings(settings)
   , packetSender(packetSender)
   , transitions(transitions)
@@ -76,40 +78,56 @@ MiLightClient::MiLightClient(
 { }
 
 void MiLightClient::setHeld(bool held) {
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->setHeld(held);
 }
 
-void MiLightClient::prepare(
+bool MiLightClient::isPrepared() const {
+  return currentRemote != nullptr && currentState != nullptr;
+}
+
+bool MiLightClient::prepare(
   const MiLightRemoteConfig* config,
   const uint16_t deviceId,
   const uint8_t groupId
 ) {
-  this->currentRemote = config;
+  // Don't leave the previous bulb selected if this fails
+  this->currentRemote = nullptr;
+  this->currentState = nullptr;
 
-  if (deviceId >= 0 && groupId >= 0) {
-    currentRemote->packetFormatter->prepare(deviceId, groupId);
+  if (config == nullptr) {
+    DebugSerial.println(F("MiLightClient::prepare - unknown remote type, ignoring"));
+    return false;
   }
 
-  this->currentState = stateStore->get(deviceId, groupId, config->type);
+  const GroupState* state = stateStore->get(deviceId, groupId, config->type);
+  if (state == nullptr) {
+    DebugSerial.println(F("MiLightClient::prepare - could not find bulb state, ignoring"));
+    return false;
+  }
+
+  config->packetFormatter->prepare(deviceId, groupId);
+  this->currentRemote = config;
+  this->currentState = state;
+
+  return true;
 }
 
-void MiLightClient::prepare(
+bool MiLightClient::prepare(
   const MiLightRemoteType type,
   const uint16_t deviceId,
   const uint8_t groupId
 ) {
-  const MiLightRemoteConfig* config = MiLightRemoteConfig::fromType(type);
-  if (config == NULL) {
-    DebugSerial.println(F("MiLightClient::prepare - unknown remote type, ignoring"));
-    return;
-  }
-  prepare(config, deviceId, groupId);
+  return prepare(MiLightRemoteConfig::fromType(type), deviceId, groupId);
 }
 
 void MiLightClient::updateColorRaw(const uint8_t color) {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.printf("MiLightClient::updateColorRaw: Change color to %d\n", color);
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->updateColorRaw(color);
   flushPacket();
 }
@@ -118,6 +136,8 @@ void MiLightClient::updateHue(const uint16_t hue) {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.printf("MiLightClient::updateHue: Change hue to %d\n", hue);
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->updateHue(hue);
   flushPacket();
 }
@@ -126,6 +146,8 @@ void MiLightClient::updateBrightness(const uint8_t brightness) {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.printf("MiLightClient::updateBrightness: Change brightness to %d\n", brightness);
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->updateBrightness(brightness);
   flushPacket();
 }
@@ -134,6 +156,8 @@ void MiLightClient::updateMode(uint8_t mode) {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.printf("MiLightClient::updateMode: Change mode to %d\n", mode);
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->updateMode(mode);
   flushPacket();
 }
@@ -142,6 +166,8 @@ void MiLightClient::nextMode() {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.println(F("MiLightClient::nextMode: Switch to next mode"));
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->nextMode();
   flushPacket();
 }
@@ -150,6 +176,8 @@ void MiLightClient::previousMode() {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.println(F("MiLightClient::previousMode: Switch to previous mode"));
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->previousMode();
   flushPacket();
 }
@@ -158,6 +186,8 @@ void MiLightClient::modeSpeedDown() {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.println(F("MiLightClient::modeSpeedDown: Speed down\n"));
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->modeSpeedDown();
   flushPacket();
 }
@@ -165,6 +195,8 @@ void MiLightClient::modeSpeedUp() {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.println(F("MiLightClient::modeSpeedUp: Speed up"));
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->modeSpeedUp();
   flushPacket();
 }
@@ -173,6 +205,8 @@ void MiLightClient::updateStatus(MiLightStatus status, uint8_t groupId) {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.printf("MiLightClient::updateStatus: Status %s, groupId %d\n", status == MiLightStatus::OFF ? "OFF" : "ON", groupId);
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->updateStatus(status, groupId);
   flushPacket();
 }
@@ -181,6 +215,8 @@ void MiLightClient::updateStatus(MiLightStatus status) {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.printf("MiLightClient::updateStatus: Status %s\n", status == MiLightStatus::OFF ? "OFF" : "ON");
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->updateStatus(status);
   flushPacket();
 }
@@ -189,6 +225,8 @@ void MiLightClient::updateSaturation(const uint8_t value) {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.printf("MiLightClient::updateSaturation: Saturation %d\n", value);
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->updateSaturation(value);
   flushPacket();
 }
@@ -197,6 +235,8 @@ void MiLightClient::updateColorWhite() {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.println(F("MiLightClient::updateColorWhite: Color white"));
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->updateColorWhite();
   flushPacket();
 }
@@ -205,6 +245,8 @@ void MiLightClient::enableNightMode() {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.println(F("MiLightClient::enableNightMode: Night mode"));
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->enableNightMode();
   flushPacket();
 }
@@ -213,6 +255,8 @@ void MiLightClient::pair() {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.println(F("MiLightClient::pair: Pair"));
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->pair();
   flushPacket();
 }
@@ -221,6 +265,8 @@ void MiLightClient::unpair() {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.println(F("MiLightClient::unpair: Unpair"));
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->unpair();
   flushPacket();
 }
@@ -229,6 +275,8 @@ void MiLightClient::increaseBrightness() {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.println(F("MiLightClient::increaseBrightness: Increase brightness"));
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->increaseBrightness();
   flushPacket();
 }
@@ -237,6 +285,8 @@ void MiLightClient::decreaseBrightness() {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.println(F("MiLightClient::decreaseBrightness: Decrease brightness"));
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->decreaseBrightness();
   flushPacket();
 }
@@ -245,6 +295,8 @@ void MiLightClient::increaseTemperature() {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.println(F("MiLightClient::increaseTemperature: Increase temperature"));
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->increaseTemperature();
   flushPacket();
 }
@@ -253,6 +305,8 @@ void MiLightClient::decreaseTemperature() {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.println(F("MiLightClient::decreaseTemperature: Decrease temperature"));
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->decreaseTemperature();
   flushPacket();
 }
@@ -261,6 +315,8 @@ void MiLightClient::updateTemperature(const uint8_t temperature) {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.printf("MiLightClient::updateTemperature: Set temperature to %d\n", temperature);
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->updateTemperature(temperature);
   flushPacket();
 }
@@ -269,6 +325,8 @@ void MiLightClient::command(uint8_t command, uint8_t arg) {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.printf("MiLightClient::command: Execute command %d, argument %d\n", command, arg);
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->command(command, arg);
   flushPacket();
 }
@@ -277,6 +335,8 @@ void MiLightClient::toggleStatus() {
 #ifdef DEBUG_CLIENT_COMMANDS
   DebugSerial.printf("MiLightClient::toggleStatus");
 #endif
+  if (!isPrepared()) return;
+
   currentRemote->packetFormatter->toggleStatus();
   flushPacket();
 }
@@ -301,7 +361,56 @@ void MiLightClient::updateColor(JsonVariant json) {
   }
 }
 
+GroupStateField MiLightClient::getTransitionField(const char* fieldName) {
+  // Alias for kelvin, and not a GroupStateField of its own
+  if (strcmp(fieldName, GroupStateFieldNames::TEMPERATURE) == 0) {
+    return GroupStateField::KELVIN;
+  }
+
+  const GroupStateField field = GroupStateFieldHelpers::getFieldByName(fieldName);
+
+  switch (field) {
+    case GroupStateField::HUE:
+    case GroupStateField::SATURATION:
+    case GroupStateField::BRIGHTNESS:
+    case GroupStateField::LEVEL:
+    case GroupStateField::KELVIN:
+    case GroupStateField::COLOR_TEMP:
+    case GroupStateField::COLOR:
+      return field;
+
+    default:
+      return GroupStateField::UNKNOWN;
+  }
+}
+
+static bool isNightModeCommand(JsonVariant command) {
+  // Either the name of the command, or an object with name and arguments
+  return command == MiLightCommandNames::NIGHT_MODE
+    || command[GroupStateFieldNames::COMMAND] == MiLightCommandNames::NIGHT_MODE;
+}
+
+static bool requestsNightMode(JsonObject request) {
+  if (request[GroupStateFieldNames::EFFECT] == MiLightCommandNames::NIGHT_MODE
+    || isNightModeCommand(request[GroupStateFieldNames::COMMAND])) {
+    return true;
+  }
+
+  for (JsonVariant command : request[GroupStateFieldNames::COMMANDS].as<JsonArray>()) {
+    if (isNightModeCommand(command)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 void MiLightClient::update(JsonObject request) {
+  if (!isPrepared()) {
+    DebugSerial.println(F("MiLightClient::update - no bulb selected, ignoring"));
+    return;
+  }
+
   if (this->updateBeginHandler) {
     this->updateBeginHandler();
   }
@@ -319,6 +428,11 @@ void MiLightClient::update(JsonObject request) {
     } else {
       DebugSerial.println(F("MiLightClient - WARN: unsupported transition type.  Must be float or int."));
     }
+  }
+
+  // Night mode can't be transitioned to, and the updates a transition sends later would end it.
+  if (transition != 0 && requestsNightMode(request)) {
+    transition = 0;
   }
 
   JsonVariant brightness = request[GroupStateFieldNames::BRIGHTNESS];
@@ -370,12 +484,12 @@ void MiLightClient::update(JsonObject request) {
       }
 
       if (handler != nullptr) {
-        // No transition -- set field directly
-        if (transition == 0) {
+        const GroupStateField field = getTransitionField(fieldName);
+
+        // No transition, or not possible for this field -- set field directly
+        if (transition == 0 || field == GroupStateField::UNKNOWN) {
           handler->handler(this, value);
         } else {
-          GroupStateField field = GroupStateFieldHelpers::getFieldByName(fieldName);
-
           if (   !GroupStateFieldHelpers::isBrightnessField(field)  // If field isn't brightness
                || parsedStatus == STATUS_UNDEFINED                  // or if there was not a status field
                || currentState->isOn()                              // or if bulb was already on
@@ -465,13 +579,13 @@ void MiLightClient::handleCommand(JsonVariant command) {
 }
 
 void MiLightClient::handleTransition(GroupStateField field, JsonVariant value, float duration, int16_t startValue) {
-  BulbId bulbId = currentRemote->packetFormatter->currentBulbId();
-  std::shared_ptr<Transition::Builder> transitionBuilder = nullptr;
-
-  if (currentState == nullptr) {
-    DebugSerial.println(F("Error planning transition: could not find current bulb state."));
+  if (!isPrepared()) {
+    DebugSerial.println(F("Error planning transition: no bulb selected."));
     return;
   }
+
+  BulbId bulbId = currentRemote->packetFormatter->currentBulbId();
+  std::shared_ptr<Transition::Builder> transitionBuilder = nullptr;
 
   if (!currentState->isSetField(field) && startValue == FETCH_VALUE_FROM_STATE) {
     // Field not set yet -- default to 0 as start value
@@ -481,6 +595,11 @@ void MiLightClient::handleTransition(GroupStateField field, JsonVariant value, f
   if (field == GroupStateField::COLOR) {
     ParsedColor currentColor = currentState->getColor();
     ParsedColor endColor = ParsedColor::fromJson(value);
+
+    if (!endColor.success) {
+      DebugSerial.println(F("Error planning transition: could not parse color"));
+      return;
+    }
 
     transitionBuilder = transitions.buildColorTransition(
       bulbId,
@@ -526,6 +645,11 @@ void MiLightClient::handleTransition(GroupStateField field, JsonVariant value, f
 }
 
 bool MiLightClient::handleTransition(JsonObject args, JsonDocument& responseObj) {
+  if (!isPrepared()) {
+    responseObj[F("error")] = F("Unknown device type");
+    return false;
+  }
+
   if (! args.containsKey(FPSTR(TransitionParams::FIELD))
     || ! args.containsKey(FPSTR(TransitionParams::END_VALUE))) {
     responseObj[F("error")] = F("Ignoring transition missing required arguments");

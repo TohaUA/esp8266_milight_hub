@@ -1,8 +1,17 @@
 #include <GroupAlias.h>
 #include <DebugSerial.h>
 
+bool GroupAlias::isValidName(const char* name) {
+  if (name == nullptr) {
+    return false;
+  }
+
+  const size_t len = strlen(name);
+  return len > 0 && len <= MAX_ALIAS_LEN;
+}
+
 // reads a GroupAlias from a stream in the format:
-// <alias>\0<deviceId>\0<deviceType>\0<groupId>
+// <id>\0<alias>\0<deviceType>\0<deviceId>\0<groupId>\0
 bool GroupAlias::load(Stream &stream) {
   // read id
   id = stream.parseInt();
@@ -14,12 +23,26 @@ bool GroupAlias::load(Stream &stream) {
     return false;
   }
 
-  // read alias
-  size_t len = stream.readBytesUntil('\0', alias, MAX_ALIAS_LEN);
+  // Read alias up to and including its terminator, so that the next field starts in the right
+  // place. A name that is too long (older versions could save one) is cut to MAX_ALIAS_LEN.
+  size_t len = 0;
+  bool terminated = false;
+  while (stream.available()) {
+    c = stream.read();
+    if (c == 0) {
+      terminated = true;
+      break;
+    }
+    if (len < MAX_ALIAS_LEN) {
+      alias[len++] = c;
+    }
+  }
   alias[len] = 0;
 
-  // load bulbId
-  bulbId.load(stream);
+  if (!terminated || !bulbId.load(stream)) {
+    DebugSerial.println(F("ERROR: alias file invalid. incomplete alias"));
+    return false;
+  }
 
   return true;
 }
@@ -35,20 +58,45 @@ void GroupAlias::dump(Stream &stream) const {
   bulbId.dump(stream);
 }
 
-void GroupAlias::loadAliases(Stream &stream, std::map<String, GroupAlias> &aliases) {
-  // Read number of aliases
+bool GroupAlias::loadAliases(Stream &stream, std::map<String, GroupAlias> &aliases) {
+  return readFile(stream, &aliases);
+}
+
+bool GroupAlias::isValidFile(Stream &stream) {
+  return readFile(stream, nullptr);
+}
+
+bool GroupAlias::readFile(Stream &stream, std::map<String, GroupAlias> *aliases) {
+  // The file starts with the number of aliases. parseInt() would skip any text before a number.
+  const int first = stream.peek();
+  if (first < '0' || first > '9') {
+    DebugSerial.println(F("ERROR: alias file invalid. expected the number of aliases"));
+    return false;
+  }
   const uint16_t numAliases = stream.parseInt();
+
   // expect null terminator
-  stream.read();
+  if (stream.read() != 0) {
+    DebugSerial.println(F("ERROR: alias file invalid. expected null after the number of aliases"));
+    return false;
+  }
 
   DebugSerial.printf("Reading %d aliases\n", numAliases);
 
-  while (stream.available() && aliases.size() < numAliases) {
+  for (size_t i = 0; i < numAliases; i++) {
     GroupAlias alias;
-    if (alias.load(stream)) {
-      aliases[String(alias.alias)] = alias;
+    if (!stream.available() || !alias.load(stream)) {
+      // There is no way to find the start of the next alias, so anything read from here on
+      // would be garbage.
+      DebugSerial.printf("ERROR: stopped reading aliases at %d of %d\n", static_cast<int>(i + 1), numAliases);
+      return false;
+    }
+    if (aliases != nullptr) {
+      (*aliases)[String(alias.alias)] = alias;
     }
   }
+
+  return true;
 }
 
 void GroupAlias::saveAliases(Stream &stream, const std::map<String, GroupAlias> &aliases) {
