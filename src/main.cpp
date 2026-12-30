@@ -459,6 +459,10 @@ void onTelnetInput(String input) {
   }
 }
 
+// Set by the settings-saved handler when WiFi settings changed; loop() performs the restart
+bool wifiRestartPending = false;
+unsigned long wifiRestartRequestedAt = 0;
+
 bool initialized = false;
 void postConnectSetup() {
   if (initialized)
@@ -484,9 +488,10 @@ void postConnectSetup() {
     applySettings();
     snapshotWifiSettings();
     if (needsRestart) {
-      DebugSerial.println(F("WiFi settings changed. Restarting..."));
-      delay(1000);
-      ESP.restart();
+      // Restart from loop() a moment later, so the response to this request is sent first
+      DebugSerial.println(F("WiFi settings changed. Restarting shortly..."));
+      wifiRestartPending = true;
+      wifiRestartRequestedAt = millis();
     }
   });
   httpServer->onGroupDeleted(onGroupDeleted);
@@ -566,6 +571,58 @@ bool tryConnect(const String& ssid, const String& password, unsigned long timeou
   return false;
 }
 
+/**
+ * Runs once, on the first successful WiFi connection: from setup() when the connection is
+ * made there, or from loop() when the non-blocking config portal connects later.
+ */
+void onWifiConnected() {
+  if (initialized)
+    return;
+
+  ledStatus->continuous(settings.ledModeOperating);
+  DebugSerial.println(F("Wifi connected successfully"));
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+
+  // A network joined through WiFiManager (the portal, or SDK-stored credentials) is written
+  // back to settings, so later boots and the reconnect failover in loop() use it:
+  //  - a configured SSID joined with a different password (the router password changed and
+  //    was re-entered in the portal) gets its password updated;
+  //  - any other network becomes the primary; the secondary is kept.
+  const String connectedSsid = WiFi.SSID();
+  if (wifiManager != NULL && connectedSsid.length() > 0) {
+    const String connectedPsk = WiFi.psk();
+    bool credentialsChanged = false;
+
+    if (connectedSsid == settings.wifiSsid) {
+      if (settings.wifiPassword != connectedPsk) {
+        settings.wifiPassword = connectedPsk;
+        credentialsChanged = true;
+      }
+    }
+    else if (connectedSsid == settings.wifiSsidSecondary) {
+      if (settings.wifiPasswordSecondary != connectedPsk) {
+        settings.wifiPasswordSecondary = connectedPsk;
+        credentialsChanged = true;
+      }
+    }
+    else {
+      settings.wifiSsid = connectedSsid;
+      settings.wifiPassword = connectedPsk;
+      credentialsChanged = true;
+    }
+
+    if (credentialsChanged) {
+      DebugSerial.println(F("Saving portal credentials to settings"));
+      settings.save();
+    }
+  }
+
+  // Saving above must not look like a WiFi settings change on the next settings save
+  snapshotWifiSettings();
+
+  postConnectSetup();
+}
 
 void setup() {
   DebugSerial.begin(9600);
@@ -612,8 +669,11 @@ void setup() {
 
   if (!connected) {
     // No SSIDs configured or both failed with portal enabled — use WiFiManager captive portal
+    // Non-blocking: autoConnect() returns right away and loop() drives the portal through
+    // wifiManager->process(). A failed attempt (wrong password) leaves the portal open, the
+    // status LED keeps animating, and loop() calls onWifiConnected() once a network is joined.
     wifiManager = new WiFiManager();
-    wifiManager->setBreakAfterConfig(true);
+    wifiManager->setConfigPortalBlocking(false);
     wifiManager->setConnectTimeout(20);
     wifiManager->setConnectRetries(5);
 
@@ -639,21 +699,7 @@ void setup() {
   }
 
   if (connected) {
-    ledStatus->continuous(settings.ledModeOperating);
-    DebugSerial.println(F("Wifi connected successfully"));
-    WiFi.mode(WIFI_STA);
-    WiFi.setAutoReconnect(true);
-
-    // If connected via portal, save credentials to settings so future boots
-    // use the fast tryConnect path instead of falling through to portal again
-    if (settings.wifiSsid.length() == 0 && WiFi.SSID().length() > 0) {
-      DebugSerial.println(F("Saving portal credentials to settings"));
-      settings.wifiSsid = WiFi.SSID();
-      settings.wifiPassword = WiFi.psk();
-      settings.save();
-    }
-
-    postConnectSetup();
+    onWifiConnected();
   }
 
   snapshotWifiSettings();
@@ -670,12 +716,17 @@ void loop() {
     ESP.restart();
   }
 
+  if (wifiRestartPending && millis() - wifiRestartRequestedAt > 1000) {
+    DebugSerial.println(F("Restarting to apply WiFi settings"));
+    ESP.restart();
+  }
+
   if (wifiManager) {
     wifiManager->process();
   }
 
   if (WiFi.getMode() == WIFI_STA && WiFi.isConnected()) {
-    postConnectSetup();
+    onWifiConnected();
 
     httpServer->handleClient();
     if (mqttClient) {

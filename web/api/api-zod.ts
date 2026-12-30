@@ -504,7 +504,7 @@ const Settings = z
       .describe("Primary WiFi SSID"),
     wifi_password: z
       .string()
-      .max(63)
+      .max(64)
       .describe("Primary WiFi password"),
     wifi_ssid_secondary: z
       .string()
@@ -512,7 +512,7 @@ const Settings = z
       .describe("Fallback WiFi SSID (used when primary fails)"),
     wifi_password_secondary: z
       .string()
-      .max(63)
+      .max(64)
       .describe("Fallback WiFi password"),
     wifi_dns: z
       .string()

@@ -1,18 +1,9 @@
 (function () {
-  const cdnBase = "https://cdn.jsdelivr.net/gh/TohaUA/esp8266_milight_hub@web/web/dist/versions/{{tag}}/";
+  // The bundles are always loaded from the hub itself, so the UI matches the firmware it
+  // shipped with. Filenames carry a content hash and are cached by the browser.
   const files = [
-    {
-      type: "stylesheet",
-      cdnPath: cdnBase + "{{bundle_css:cdn_filename}}",
-      localPath: "{{bundle_css:local_filename}}",
-      size: parseInt("{{bundle_css:size}}", 10),
-    },
-    {
-      type: "script",
-      cdnPath: cdnBase + "{{bundle_js:cdn_filename}}",
-      localPath: "{{bundle_js:local_filename}}",
-      size: parseInt("{{bundle_js:size}}", 10),
-    },
+    { type: "stylesheet", path: "{{bundle_css:local_filename}}" },
+    { type: "script", path: "{{bundle_js:local_filename}}" },
   ];
 
   function createStylesheetLink(href) {
@@ -29,7 +20,8 @@
     return script;
   }
 
-  function tryLoadUrl(url, size, retryCount = 0, maxRetries = 5) {
+  // The ESP8266 sometimes fails to serve a large file under load, hence the retries
+  function tryLoadUrl(url, retryCount = 0, maxRetries = 5) {
     return fetch(url)
       .then((response) => {
         if (!response.ok) {
@@ -40,22 +32,11 @@
       .catch((error) => {
         if (retryCount < maxRetries) {
           console.warn(`Retrying ${url} (${retryCount + 1}/${maxRetries})`);
-          return tryLoadUrl(url, size, retryCount + 1, maxRetries);
+          return tryLoadUrl(url, retryCount + 1, maxRetries);
         } else {
           throw error;
         }
       });
-  }
-
-  function tryLoadFile(file) {
-    const isDevelopment = "{{env}}" === "development";
-    if (isDevelopment) {
-      return tryLoadUrl(file.localPath, file.size, 0, 0);
-    } else {
-      return tryLoadUrl(file.cdnPath, file.size, 0, 0).catch(() =>
-        tryLoadUrl(file.localPath, file.size, 0, 5)
-      );
-    }
   }
 
   function loadPage() {
@@ -69,7 +50,7 @@
 
       const file = files[currentFileIndex];
 
-      tryLoadFile(file)
+      tryLoadUrl(file.path)
         .then((response) => {
           if (!response.ok) {
             throw new Error("Failed to load file");
@@ -91,7 +72,7 @@
           loadNextFile();
         })
         .catch((error) => {
-          console.error(`Failed to load file: ${file.cdnPath}`, error);
+          console.error(`Failed to load file: ${file.path}`, error);
           currentFileIndex++;
           loadNextFile();
         });

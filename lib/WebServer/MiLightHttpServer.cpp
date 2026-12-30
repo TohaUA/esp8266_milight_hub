@@ -161,6 +161,19 @@ void MiLightHttpServer::handleSystemPost(RequestContext& request) {
       DebugSerial.println(F("Resetting Wifi and then Restarting..."));
       server.send_P(200, TEXT_PLAIN, PSTR("{\"success\": true}"));
 
+      // Credentials also live in /config.json; erasing only the SDK store would reconnect
+      // to the same network on the next boot instead of opening the config portal. The static
+      // IP belongs to the old network too and would strand the hub on a different subnet.
+      settings.wifiSsid = "";
+      settings.wifiPassword = "";
+      settings.wifiSsidSecondary = "";
+      settings.wifiPasswordSecondary = "";
+      settings.wifiStaticIP = "";
+      settings.wifiStaticIPGateway = "";
+      settings.wifiStaticIPNetmask = "";
+      settings.wifiDns = "";
+      settings.save();
+
       delay(100);
 #ifdef ESP8266
       ESP.eraseConfig();
@@ -285,7 +298,12 @@ void MiLightHttpServer::handleUpdateSettings(RequestContext& request) {
 }
 
 void MiLightHttpServer::handleUpdateSettingsPost(RequestContext& request) {
-  Settings::load(settings);
+  // The upload was written to /config.json as received. If it came from GET /settings its
+  // passwords are "***": load() keeps the current ones for those, and saving writes the real
+  // values back so the sentinel never stays on disk.
+  if (Settings::load(settings)) {
+    settings.save();
+  }
 
   if (this->settingsSavedHandler) {
     this->settingsSavedHandler();
@@ -1040,6 +1058,12 @@ void MiLightHttpServer::handleRestoreBackup(RequestContext& request) {
   if (status == BackupManager::RestoreStatus::OK) {
     request.response.json[F("success")] = true;
     request.response.json[F("message")] = F("Backup restored successfully");
+
+    // Apply the restored settings like any other settings save (recreates radio/MQTT/state
+    // objects; restarts if the WiFi settings changed).
+    if (this->settingsSavedHandler) {
+      this->settingsSavedHandler();
+    }
   }
   else {
     request.response.setCode(400);

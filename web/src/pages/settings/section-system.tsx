@@ -127,7 +127,8 @@ const BackupsSection: React.FC = () => {
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground">
         Backups contain configuration data and devices you've registered with
-        the hub. It does not contain states of lights.
+        the hub. It does not contain states of lights. The file includes your
+        WiFi, MQTT and admin passwords in plain text, so keep it private.
       </p>
       <div className="space-y-2">
         <h3 className="text-lg font-medium">Create Backup</h3>
@@ -146,7 +147,7 @@ const BackupsSection: React.FC = () => {
               id="backupFile"
               onChange={handleFileChange}
               value={backupFile ? undefined : ""}
-              accept=".json,application/json"
+              accept=".json,.bin,application/json"
               className="flex-grow"
             />
             <Button

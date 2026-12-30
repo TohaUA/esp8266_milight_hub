@@ -206,6 +206,9 @@ public:
 
   void save();
   void serialize(Print& stream, const bool prettyPrint = false) const;
+  // Resets every field to its default except the four passwords. patch() skips the "***"
+  // sentinel, so a redacted document applied after this keeps the passwords currently in use.
+  void resetPreservingPasswords();
   void updateDeviceIds(JsonArray arr);
   void updateGatewayConfigs(JsonArray arr);
   String patch(JsonObject obj);

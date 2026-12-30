@@ -32,3 +32,8 @@ jobs:
         run: |
           npm install -g @apidevtools/swagger-cli@4
           swagger-cli validate ./docs/openapi.yaml
+
+      - name: Check OpenAPI spec against the code
+        run: |
+          pip install pyyaml
+          python3 .check_api_spec.py

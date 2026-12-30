@@ -16,6 +16,7 @@ public:
         INVALID_SETTINGS
     };
 
+    // The backup holds every password in plaintext, so that a restore is complete
     static void createBackup(const Settings& settings, Print& stream);
     static RestoreStatus restoreBackup(Settings& settings, Stream& stream);
 };

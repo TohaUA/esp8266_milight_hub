@@ -13,6 +13,8 @@
 #include <Units.h>
 
 #include <Settings.h>
+#include <BackupManager.h>
+#include <StreamString.h>
 #include "unity.h"
 
 #ifdef ESP32
@@ -389,6 +391,84 @@ void test_reject_long_string() {
   TEST_ASSERT_TRUE_MESSAGE(err.length() > 0, "Should reject hostname > 63 chars");
 }
 
+void test_wifi_password_length() {
+  char json[200];
+  char psk[66];
+
+  // A raw WPA key is 64 hex digits, and WiFi.psk() can return one after a portal connect
+  memset(psk, 'a', 64);
+  psk[64] = 0;
+  snprintf(json, sizeof(json), "{\"wifi_password\":\"%s\",\"wifi_password_secondary\":\"%s\"}", psk, psk);
+  String err = patchWith(json);
+  TEST_ASSERT_EQUAL_STRING_MESSAGE("", err.c_str(), "Should accept 64-char wifi passwords");
+
+  memset(psk, 'a', 65);
+  psk[65] = 0;
+  snprintf(json, sizeof(json), "{\"wifi_password\":\"%s\"}", psk);
+  err = patchWith(json);
+  TEST_ASSERT_TRUE_MESSAGE(err.length() > 0, "Should reject wifi_password > 64 chars");
+}
+
+void test_redacted_passwords_keep_current() {
+  Settings s;
+  s.adminPassword = "admin-fixture";
+  s.mqttPassword = "mqtt-fixture";
+  s.wifiPassword = "wifi-fixture";
+  s.wifiPasswordSecondary = "wifi2-fixture";
+  s.hostname = "changed";
+
+  s.resetPreservingPasswords();
+  TEST_ASSERT_EQUAL_STRING_MESSAGE("milight-hub", s.hostname.c_str(), "Other fields return to defaults");
+
+  // "***" keeps the current value, a real value replaces it, an empty string clears it,
+  // and a missing key leaves it alone
+  JsonDocument doc;
+  deserializeJson(doc, "{\"admin_password\":\"***\",\"mqtt_password\":\"new\",\"wifi_password\":\"\"}");
+  String err = s.patch(doc.as<JsonObject>());
+  TEST_ASSERT_EQUAL_STRING("", err.c_str());
+  TEST_ASSERT_EQUAL_STRING("admin-fixture", s.adminPassword.c_str());
+  TEST_ASSERT_EQUAL_STRING("new", s.mqttPassword.c_str());
+  TEST_ASSERT_EQUAL_STRING("", s.wifiPassword.c_str());
+  TEST_ASSERT_EQUAL_STRING("wifi2-fixture", s.wifiPasswordSecondary.c_str());
+}
+
+void test_backup_contains_passwords() {
+  Settings s;
+  s.adminPassword = "admin-fixture";
+  s.wifiPassword = "wifi-fixture";
+
+  // A backup must be complete: restoring it onto a fresh hub has to bring the passwords back
+  StreamString backup;
+  BackupManager::createBackup(s, backup);
+  TEST_ASSERT_TRUE_MESSAGE(backup.indexOf("\"admin_password\":\"admin-fixture\"") >= 0, "Admin password in backup");
+  TEST_ASSERT_TRUE_MESSAGE(backup.indexOf("\"wifi_password\":\"wifi-fixture\"") >= 0, "WiFi password in backup");
+}
+
+void test_rejected_backup_changes_nothing() {
+  // This test writes /config.json and /aliases.bin. Keep what the board had and put it back
+  // before asserting (a failed assert leaves the function), so a board that is also a
+  // configured hub does not lose its settings or aliases.
+  Settings original;
+  Settings::load(original);
+
+  Settings s;
+  s.hostname = "keep-me";
+  s.adminUsername = "admin";
+  s.save();
+
+  // packet_repeats=0 fails validation, so the backup must be rejected as a whole
+  StreamString backup;
+  backup.print(F("{\"settings\":{\"hostname\":\"from-backup\",\"packet_repeats\":0}}"));
+
+  BackupManager::RestoreStatus status = BackupManager::restoreBackup(s, backup);
+
+  original.save();
+
+  TEST_ASSERT_TRUE_MESSAGE(status == BackupManager::RestoreStatus::INVALID_SETTINGS, "Backup should be rejected");
+  TEST_ASSERT_EQUAL_STRING_MESSAGE("keep-me", s.hostname.c_str(), "Live settings must survive a rejected backup");
+  TEST_ASSERT_EQUAL_STRING_MESSAGE("admin", s.adminUsername.c_str(), "Admin user must survive a rejected backup");
+}
+
 void test_reject_empty_hostname() {
   String err = patchWith("{\"hostname\":\"\"}");
   TEST_ASSERT_TRUE_MESSAGE(err.length() > 0, "Should reject empty hostname");
@@ -465,6 +545,10 @@ void setup() {
   RUN_TEST(test_reject_invalid_enum);
   RUN_TEST(test_reject_out_of_range_int);
   RUN_TEST(test_reject_long_string);
+  RUN_TEST(test_wifi_password_length);
+  RUN_TEST(test_redacted_passwords_keep_current);
+  RUN_TEST(test_backup_contains_passwords);
+  RUN_TEST(test_rejected_backup_changes_nothing);
   RUN_TEST(test_reject_empty_hostname);
   RUN_TEST(test_reject_invalid_led_mode);
   RUN_TEST(test_reject_invalid_rf24_channel_array);

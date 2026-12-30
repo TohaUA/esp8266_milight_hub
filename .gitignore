@@ -20,3 +20,5 @@
 /test/remote/espmh.env
 lib/Environment/wifi_credentials.h
 .idea
+/docs/ROADMAP.md
+/docs/superpowers/plans/

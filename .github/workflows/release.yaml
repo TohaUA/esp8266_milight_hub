@@ -77,32 +77,74 @@ jobs:
             console.log({ owner, repo, sha });
 
             const tagName = process.env.GITHUB_REF_NAME;
-            console.log('Creating release for tag:', tagName);
 
-            const release = await github.rest.repos.createRelease({
-              owner, repo,
-              name: tagName,
-              body: await fs.readFile('./dist/release-notes.txt', 'utf8'),
-              tag_name: tagName,
-              draft: false,
-              make_latest: 'true',
-              target_commitish: sha
+            // A tag with a pre-release suffix (e.g. 2.2.0-rc1) must not become the "latest"
+            // release: the web UI update check reads /releases/latest.
+            const prerelease = tagName.includes('-');
+            console.log('Releasing tag:', tagName, { prerelease });
+
+            // Reuse the release an earlier run created for this tag, so the job can be re-run
+            // after a failed upload. getReleaseByTag does not return drafts, so list and match.
+            const releases = await github.paginate(github.rest.repos.listReleases, {
+              owner, repo, per_page: 100
             });
+            let release = releases.find((r) => r.tag_name === tagName);
 
-            console.log('created release', { release });
+            if (release && !release.draft) {
+              // Replacing assets on a published release would leave it without binaries
+              // meanwhile, and re-publishing an old tag would mark it "latest" again.
+              core.setFailed(`Release ${tagName} is already published. Delete it by hand to release this tag again.`);
+              return;
+            }
+
+            if (release) {
+              console.log('reusing draft release', release.id);
+            } else {
+              // Stays a draft until every binary is attached
+              release = (await github.rest.repos.createRelease({
+                owner, repo,
+                name: tagName,
+                body: await fs.readFile('./dist/release-notes.txt', 'utf8'),
+                tag_name: tagName,
+                draft: true,
+                prerelease,
+                target_commitish: sha
+              })).data;
+              console.log('created draft release', release.id);
+            }
+
+            const existingAssets = await github.paginate(github.rest.repos.listReleaseAssets, {
+              owner, repo, release_id: release.id, per_page: 100
+            });
 
             for (let file of await fs.readdir('dist')) {
               if (file.endsWith('.bin')) {
+                // Replace an asset left by an earlier run (possibly a partial upload)
+                for (const asset of existingAssets.filter((a) => a.name === file)) {
+                  console.log('deleting previous asset', asset.name);
+                  await github.rest.repos.deleteReleaseAsset({ owner, repo, asset_id: asset.id });
+                }
+
                 console.log('uploading', file);
 
                 await github.rest.repos.uploadReleaseAsset({
                   owner, repo,
-                  release_id: release.data.id,
+                  release_id: release.id,
                   name: file,
                   data: await fs.readFile(`./dist/${file}`)
                 });
               }
             }
+
+            // Publish only now that all binaries are attached
+            await github.rest.repos.updateRelease({
+              owner, repo,
+              release_id: release.id,
+              draft: false,
+              prerelease,
+              make_latest: prerelease ? 'false' : 'true'
+            });
+            console.log('published release', release.id);
 
   publish_docs:
     needs: build
