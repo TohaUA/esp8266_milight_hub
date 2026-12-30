@@ -15,6 +15,11 @@ pio run -e esp32                  # Build ESP32
 pio run                           # Build all (nodemcuv2, d1_mini, esp12, esp07, huzzah, d1_mini_pro, esp32)
 pio run -e nodemcuv2 --target upload --upload-port /dev/cu.usbserial-1120
 
+# Tests (native, no hardware)
+pio test -e native                          # all native suites
+pio test -e native -f test_native_shims     # one suite
+# Suites: test/test_native_*/ ; shims, fault injection and limits: test/native_shims/README.md
+
 # Tests (on-device, requires hardware)
 pio test -e nodemcuv2 --upload-port /dev/cu.usbserial-1120 --test-port /dev/cu.usbserial-1120
 pio test -e esp32 --upload-port /dev/cu.SLAB_USBtoUART --test-port /dev/cu.SLAB_USBtoUART

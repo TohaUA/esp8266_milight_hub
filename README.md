@@ -343,6 +343,12 @@ The Web UI is [documented here](./web/README.md). Architecture documentation is 
 
 #### Running tests
 
+Native unit tests run on your computer, without a board. See [test/native_shims/README.md](test/native_shims/README.md) for what they cover:
+
+```
+pio test -e native
+```
+
 On-board unit tests are available using PlatformIO. Tests are in `test/test_embedded/` and run on actual hardware:
 
 ```

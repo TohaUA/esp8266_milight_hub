@@ -1,0 +1,6 @@
+{
+  "name": "FakeRadio",
+  "version": "1.0.0",
+  "description": "Test-only radio that records packets instead of sending them",
+  "platforms": "native"
+}

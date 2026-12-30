@@ -1,0 +1,6 @@
+{
+  "name": "ArduinoShims",
+  "version": "1.0.0",
+  "description": "Test-only stand-ins for the Arduino core and board libraries, used by [env:native]",
+  "platforms": "native"
+}

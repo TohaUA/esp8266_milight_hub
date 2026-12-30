@@ -1,0 +1,6 @@
+{
+  "name": "FakeMqtt",
+  "version": "1.0.0",
+  "description": "Test-only PubSubClient that records messages instead of sending them",
+  "platforms": "native"
+}
