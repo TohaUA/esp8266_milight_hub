@@ -2,7 +2,7 @@
 
 This is a fork of [sidoh/esp8266_milight_hub](https://github.com/sidoh/esp8266_milight_hub) — a replacement for a Milight/LimitlessLED WiFi gateway hosted on an ESP8266/ESP32. Leverages [Henryk Plötz's awesome reverse-engineering work](https://hackaday.io/project/5888-reverse-engineering-the-milight-on-air-protocol).
 
-[Milight bulbs](https://www.amazon.com/Mi-light-Dimmable-RGBWW-Spotlight-Smart/dp/B01LPRQ4BK/r) are cheap smart bulbs that are controllable with an undocumented 2.4 GHz protocol. In order to control them, you either need a [remote](https://www.amazon.com/Mi-light-Dimmable-RGBWW-Spotlight-Smart/dp/B01LCSALV6/r?th=1) ($13), which allows you to control them directly, or a [WiFi gateway](http://futlight.com/productlist.aspx?typeid=125) ($30), which allows you to control them with a mobile app or a [UDP protocol](https://github.com/Fantasmos/LimitlessLED-DevAPI).
+[Milight bulbs](https://en.wikipedia.org/wiki/MiLight) are cheap smart bulbs that are controllable with an undocumented 2.4 GHz protocol. In order to control them, you either need a remote, which allows you to control them directly, or a WiFi gateway, which allows you to control them with a mobile app or a [UDP protocol](https://github.com/Fantasmos/LimitlessLED-DevAPI).
 
 This project is a replacement for the wifi gateway.
 
@@ -12,13 +12,14 @@ This project is a replacement for the wifi gateway.
 * MQTT support with HomeAssistant auto-discovery
 * MQTT state sync on reconnect (`POST /mqtt/sync`)
 * UDP gateway (v5/v6 protocol emulation)
-* REST API ([OpenAPI spec](docs/openapi.yaml))
+* REST API ([documentation](https://tohaua.github.io/esp8266_milight_hub/branches/latest/), [OpenAPI spec](docs/openapi.yaml))
 * Server-side tracking of device state
 * Passive listening for intercepted packets from other Milight devices
 * Full ESP32 support
 * Telnet debug console (port 23) with live log streaming
-* WiFi auto-reconnect on disconnect
-* LittleFS with atomic writes (power-loss safe)
+* Two WiFi networks with automatic failover
+* Backup and restore of settings and aliases
+* Settings and state are written to a temporary file first, which limits damage from a power loss
 * Heap monitoring with auto-restart safety valve
 
 ## Quick Start
@@ -55,7 +56,7 @@ D6 (GPIO12) | D19 (GPIO19) | MISO | Violet
 
 ##### LT8900
 
-Connect SPI pins (CE, SCK, MOSI, MISO) to appropriate SPI pins on the ESP8266. With default settings, connect RST to GPIO 0, PKT to GPIO 16, CE to GPIO 4, and CSN to GPIO 15.  Make sure to properly configure these if using non-default pinouts.
+Connect the SPI pins (SCK, MOSI, MISO) to the SPI pins of the ESP. Connect PKT to the pin set as `ce_pin` (GPIO 4 by default) and CSN to the pin set as `csn_pin` (GPIO 15 on ESP8266, GPIO 5 on ESP32). To let the hub reset the module, connect RST to a free GPIO and set `reset_pin` to it. With the default of 0 the hub does not drive a reset pin, so tie RST to 3.3 V instead.
 
 ### Install firmware
 
@@ -77,18 +78,26 @@ esptool.py write_flash 0x0 <firmware_file.bin>
 
 #### ESP32
 
-For ESP32, you need to flash both the partition table and the firmware image. The easiest way to do this is with [PlatformIO](http://platformio.org/):
+The first flash must write the bootloader and the partition table as well as the firmware. The [releases](https://github.com/TohaUA/esp8266_milight_hub/releases) contain only the firmware, so do the first flash with [PlatformIO](http://platformio.org/):
 
 ```
 platformio run -e esp32 --target upload
 ```
 
-After you've flashed it once, you can update using the web ui or with `esptool.py`:
+After that, update from the web UI (Settings -> System), or write a release image with `esptool.py`:
 
 ```
-# >>> FOR ESP32 ONLY <<<
-esptool.py write_flash 0x1000 <firmware_file.bin>
+# >>> FOR ESP32 ONLY, AFTER THE FIRST FLASH <<<
+esptool.py write_flash 0x10000 <firmware_file.bin>
 ```
+
+Do not write the firmware to `0x1000`, as earlier versions of this page said: that is where the bootloader lives. If you did, repeat the PlatformIO upload.
+
+The ESP32 has two firmware slots and updates from the web UI alternate between them, while the command above always writes the first. If the hub still runs the old version afterwards, use the web UI or PlatformIO instead.
+
+#### Upgrading from 1.x
+
+Version 2.0 changed the filesystem from SPIFFS to LittleFS. On its first boot it cannot read the old one and formats it, so **all settings, aliases and saved light states are lost**. A backup file made by 1.x or 2.0.0 cannot be restored on current versions either. Before upgrading, save the output of `/settings` and `/aliases` for reference (they may contain passwords), then enter the values again. Bulbs stay paired: reuse the same device and group IDs.
 
 ### Configure WiFi
 
@@ -98,12 +107,23 @@ When the ESP powers on, you should be able to see a network named "ESPXXXXX", wi
 
 The network password is "**milightHub**".
 
+If nobody finishes the setup within three minutes, the hub restarts and tries again.
+
+#### Two networks and failover
+
+The network you join this way is saved in the settings. Under Settings -> Network you can change it and add a second one.
+
+* **At boot** the hub tries the primary network, then the secondary, for 20 seconds each. If both fail it opens the setup network again. Before that it may retry the network stored by the WiFi chip for up to another 100 seconds, so allow two to three minutes. Set "Portal on Fail" (`wifi_portal_on_fail`) to Disabled to make it keep retrying the saved networks instead.
+* **When the connection drops** it retries the current network three times, five seconds apart, then switches to the other one, and keeps alternating. If the hub had joined the secondary at boot, it goes through one extra round on the secondary before trying the primary.
+* Changing a network name, password, static IP setting, DNS server or "Portal on Fail" restarts the hub. Changing the hostname or WiFi mode does not.
+
 #### Get IP Address
 
 Both mDNS and SSDP are supported.
 
 * OS X - you should be able to navigate to http://milight-hub.local.
 * Windows - you should see a device called "ESP8266 MiLight Gateway" show up in your network explorer.
+* The mDNS name is always `milight-hub.local`. Changing the `hostname` setting does not change it.
 * Linux users can install [avahi](http://www.avahi.org/) (`sudo apt-get install avahi-daemon` on Ubuntu), and should then be able to navigate to http://milight-hub.local.
 
 ### Use it!
@@ -116,7 +136,7 @@ The UI should look like this:
 
 Add devices using the "+" button. Use the "Sniffer" tab to intercept packets from existing remotes or milight devices if you wish to spoof their device IDs.
 
-More details on this are [in the wiki](https://github.com/TohaUA/esp8266_milight_hub/wiki/Pairing-new-bulbs).
+See [how to pair a bulb](docs/troubleshooting.md#pairing-a-bulb).
 
 ### (Optional) HomeAssistant
 
@@ -126,7 +146,7 @@ Set up HomeAssistant discovery by configuring an MQTT connection with the same b
 
 The following remotes can be emulated:
 
-Support has been added for the following [bulb types](http://futlight.com/productlist.aspx?typeid=101):
+Support has been added for the following bulb types:
 
 Model #|Name|Compatible Bulbs
 -------|-----------|----------------
@@ -141,7 +161,7 @@ Model #|Name|Compatible Bulbs
 
 Other remotes or bulbs, but have not been tested.
 
-If it does not work as expected see [Troubleshooting](https://github.com/TohaUA/esp8266_milight_hub/wiki/Troubleshooting).
+If it does not work as expected see [Troubleshooting](docs/troubleshooting.md).
 
 ## Device Aliases
 
@@ -154,7 +174,28 @@ You can configure aliases or labels for a given _(Device Type, Device ID, Group 
 
 ## REST API
 
-API documentation is generated from the [OpenAPI spec](docs/openapi.yaml).
+Read the [API documentation](https://tohaua.github.io/esp8266_milight_hub/branches/latest/) for the latest release. It is generated from the [OpenAPI spec](docs/openapi.yaml), which describes every setting. The copy in this repository may be newer than the published page.
+
+## Backup and Restore
+
+Settings -> System downloads and restores a backup of all settings and aliases. It does not include light states. The same is available from the command line:
+
+```bash
+curl -f -o backup.json http://<device-ip>/backup
+curl -f -F "file=@backup.json" http://<device-ip>/backup
+```
+
+If you have set an admin login, add `-u <username>` to each command; curl then asks for the password. The same applies to every other `curl` command on this page.
+
+The file contains your WiFi, MQTT and admin passwords in plain text, so keep it private. Restoring replaces all settings, and restarts the hub if the WiFi settings differ. A backup with an invalid setting is rejected and changes nothing.
+
+## Security
+
+The hub is meant for a network you trust.
+
+* No login is required until you set both `admin_username` and `admin_password` (Settings -> Network). Until then, anyone on the network can control the hub, install firmware, and download every password through `/backup`.
+* The login covers the web UI and the REST API only. The telnet console (port 23), the WebSocket (port 81) and the UDP gateways never ask for one.
+* Traffic is not encrypted.
 
 ## MQTT
 
@@ -162,17 +203,17 @@ To configure your ESP to integrate with MQTT, fill out the following settings:
 
 1. `mqtt_server`- IP or hostname should work. Specify a port with standard syntax (e.g., "mymqttbroker.com:1884").
 1. (if necessary) `mqtt_username` and `mqtt_password`
-1. (optional) topic patterns. These come pre-configured with suitable values, but you can customize them if you'd like. These control which topics the device will publish and subscribe to to receive commands and publish updates.
+1. (optional) topic patterns. These control which topics the device subscribes to for commands and publishes updates to. The command, state and client status topics come pre-configured with suitable values, but you can customize them if you'd like. `mqtt_update_topic_pattern` is empty by default, so delta updates are not published until you set it.
 
 ### MQTT State Sync
 
-If MQTT state becomes out of sync with the hub (e.g., after broker restart), you can force a full republish of all known state:
+If MQTT state becomes out of sync with the hub (e.g., after broker restart), you can republish the state of every light the hub has in memory (up to 100). Those are the lights that were controlled, by the hub or a remote, or displayed since the hub last started or had its settings saved. Opening the web UI dashboard loads all lights that have an alias.
 
 ```bash
 curl -X POST http://<device-ip>/mqtt/sync
 ```
 
-State is also automatically synced on every MQTT reconnection.
+The same sync runs automatically on every MQTT reconnection.
 
 ### Topics
 
@@ -184,18 +225,18 @@ A pattern of the form:
 milight/commands/:device_id/:device_type/:group_id
 ```
 
-Will cause the ESP to subscribe to the topic `milight/commands/+/+/+` and interpret the second, third, and fourth tokens as `:device_id`, `:device_type`, and `:group_id`, respectively.
+Will cause the ESP to subscribe to the topic `milight/commands/+/+/+` and interpret the third, fourth, and fifth tokens as `:device_id`, `:device_type`, and `:group_id`, respectively.
 
 Likewise, a pattern of the form:
 
 ```
-milight/states/:device_id/:device_type/:group_id
+milight/state/:device_id/:device_type/:group_id
 ```
 
 will cause the ESP to publish state updates to the topic (for example) 
 
 ```
-milight/states/0x1234/rgb_cct/1
+milight/state/0x1234/rgb_cct/1
 ```
 
 Here's a brief description of supported topics:
@@ -220,6 +261,7 @@ If for whatever reason you wish to integrate with this hub using the UDP protoco
 1. Configure the remote ID you want to associate with this gateway. If you're wanting to mimic an existing gateway, use the "Sniffer" tab while the existing gateway is sending commands to snag its ID.
 1. Choose a UDP port for the gateway -- it shouldn't matter, maybe choose something in the 5000 range.
 1. Choose v5 or v6 based on your integration requirements.
+1. Press "Save Changes".
 
 The UDP protocol is documented [in this handy github archive](https://github.com/BKrajancic/LimitlessLED-DevAPI/). Version 6 has support for the newer RGB+CCT bulbs and also includes response packets, which can theoretically improve reliability. Version 5 has much smaller packets and is probably lower latency.
 
@@ -252,11 +294,11 @@ will transition from whatever the current brightness is to `brightness=255` over
   ```json
   {"status":"ON","transition":10}
   ```
-  will turn the bulb on, immediately set the brightness to 0, and then transition to brightness=255 over 10 seconds.  If you specify a brightness value, the transition will stop there instead of 255.
+  will turn the bulb on, immediately set the brightness to 0, and then transition to brightness=255 over 10 seconds.  If you specify a brightness value, the transition will stop there instead of 255.  If the hub already considers the bulb on, this command does nothing; specify a brightness to start a transition in that case.
 
 ## Telnet Debug Console
 
-A telnet server runs on port 23. All firmware log output is streamed to connected telnet clients in real time. Interactive commands are available:
+A telnet server runs on port 23. Most firmware log output is streamed to connected telnet clients in real time. Boot and WiFi setup messages and firmware update errors appear only on the serial port (9600 baud). Interactive commands are available:
 
 ```bash
 telnet <device-ip> 23
@@ -274,17 +316,22 @@ telnet <device-ip> 23
 
 Some ESP boards have a built-in LED, on pin #2.  This LED will flash to indicate the current status of the hub:
 
-* Wifi not configured: Fast flash (on/off once per second).  See [Configure Wifi](#configure-wifi) to configure the hub.
-* Wifi connected and ready: Occasional blips of light (a flicker of light every 1.5 seconds).
-* Packets sending/receiving: Rapid blips of light for brief periods (three rapid flashes).
-* Wifi failed to configure: Solid light.
+* Connecting to WiFi at boot, or waiting for setup: fast flashing, about five times per second.  See [Configure WiFi](#configure-wifi).
+* Running: a short blip every 1.5 seconds. This starts at the first WiFi connection and does not change if the connection drops later.
+* Packets sending/receiving: three rapid flashes.
+* WiFi setup timed out: the LED stays off for ten seconds, then the hub restarts. (`led_mode_wifi_failed` is meant to control this, but currently has no visible effect.)
 
-In the setup UI, you can turn on "enable_solid_led" to change the LED behavior to:
+You can change each of these under Settings -> Hardware: "LED Mode: WiFi in Config Mode" (`led_mode_wifi_config`), "LED Mode: Idle" (`led_mode_operating`), "LED Mode: Packet Sent/Received" (`led_mode_packet`) and "LED Mode: WiFi Connection Failed" (`led_mode_wifi_failed`). The choices are:
 
-* Wifi connected and ready: Solid LED light
-* Wifi failed to configure: Light off
-
-Note that you must restart the hub to affect the change in "enable_solid_led".
+| Mode | Pattern |
+|------|---------|
+| `Off` | Off |
+| `Slow toggle` | 1 s on, 1 s off |
+| `Fast toggle` | 0.1 s on, 0.1 s off |
+| `Slow blip` | short blip every 1.5 s |
+| `Fast blip` | short blip three times per second |
+| `Flicker` | very fast flicker |
+| `On` | On |
 
 You can configure the LED pin from the web console.  Note that pin means the GPIO number, not the D number ... for example, D1 is actually GPIO5 and therefore its pin 5.  If you specify the pin as a negative number, it will invert the LED signal (the built-in LED on pin 2 (D4) is inverted, so the default is -2).
 
