@@ -19,6 +19,7 @@ public:
 
   bool available();
   void write(uint8_t* packet, size_t length);
+  // packet must hold at least MILIGHT_MAX_PACKET_LENGTH bytes. Returns 0 if nothing was read.
   size_t read(uint8_t* packet);
 
 private:

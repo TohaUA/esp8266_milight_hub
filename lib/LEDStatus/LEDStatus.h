@@ -27,6 +27,7 @@ class LEDStatus {
     static LEDMode stringToLEDMode(String mode);
 
     void handle();
+    void wait(unsigned long durationMs);
 
   private:
     void _modeToTime(LEDMode mode, uint16_t& ledOffMs, uint16_t& ledOnMs);

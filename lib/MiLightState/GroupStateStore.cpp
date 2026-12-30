@@ -20,7 +20,6 @@ GroupState* GroupStateStore::get(const BulbId& id) {
       MiLightRemoteConfig::fromType(id.deviceType)->name
     );
 #endif
-    trackEviction();
     GroupState loadedState = GroupState::defaultState(id.deviceType);
 
     const MiLightRemoteConfig* remoteConfig = MiLightRemoteConfig::fromType(id.deviceType);
@@ -29,6 +28,7 @@ GroupState* GroupStateStore::get(const BulbId& id) {
       return NULL;
     }
 
+    trackEviction();
     persistence.get(id, loadedState);
     state = cache.set(id, loadedState);
   }
@@ -124,29 +124,45 @@ void GroupStateStore::trackEviction() {
   }
 }
 
-bool GroupStateStore::flush() {
-  ListNode<GroupCacheNode*>* curr = cache.getHead();
-  bool anythingFlushed = false;
-
-  while (curr != NULL && curr->data->state.isDirty() && !anythingFlushed) {
-    persistence.set(curr->data->id, curr->data->state);
-    curr->data->state.clearDirty();
+void GroupStateStore::persistNode(GroupCacheNode& node) {
+  persistence.set(node.id, node.state);
+  node.state.clearDirty();
 
 #ifdef STATE_DEBUG
-    BulbId bulbId = curr->data->id;
-    printf(
-      "Flushing dirty state for 0x%04X / %d / %s\n",
-      bulbId.deviceId,
-      bulbId.groupId,
-      MiLightRemoteConfig::fromType(bulbId.deviceType)->name
-    );
+  printf(
+    "Flushing dirty state for 0x%04X / %d / %s\n",
+    node.id.deviceId,
+    node.id.groupId,
+    MiLightRemoteConfig::fromType(node.id.deviceType)->name
+  );
 #endif
+}
 
-    curr = curr->next;
-    anythingFlushed = true;
+bool GroupStateStore::flush() {
+  for (ListNode<GroupCacheNode*>* curr = cache.getHead(); curr != NULL; curr = curr->next) {
+    if (curr->data->state.isDirty()) {
+      persistNode(*curr->data);
+      return true;
+    }
   }
 
-  return anythingFlushed;
+  return false;
+}
+
+size_t GroupStateStore::flushAll() {
+  size_t numFlushed = 0;
+
+  for (ListNode<GroupCacheNode*>* curr = cache.getHead(); curr != NULL; curr = curr->next) {
+    if (curr->data->state.isDirty()) {
+      persistNode(*curr->data);
+      ++numFlushed;
+
+      // Each write takes several milliseconds or more.  Keep the watchdog fed.
+      yield();
+    }
+  }
+
+  return numFlushed;
 }
 
 void GroupStateStore::limitedFlush() {

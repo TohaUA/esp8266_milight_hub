@@ -45,7 +45,8 @@ public:
   void reconnect();
   void sendUpdate(const MiLightRemoteConfig& remoteConfig, uint16_t deviceId, uint16_t groupId, const char* update);
   void sendState(const MiLightRemoteConfig& remoteConfig, uint16_t deviceId, uint16_t groupId, const char* update);
-  void send(const char* topic, const char* message, const bool retain = false);
+  // Returns false if the message could not be published
+  bool send(const char* topic, const char* message, const bool retain = false);
   void onConnect(OnConnectFn fn);
   bool isConnected();
   MqttConnectionStatus getConnectionStatus();

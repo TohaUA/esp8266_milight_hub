@@ -69,13 +69,15 @@ public:
 protected:
 
   bool serveFile(const char* file, const char* contentType = "text/html");
-  void handleServe_P(const char* data, size_t length, const char* contentType);
+  void handleServe_P(const char* data, size_t length, const char* contentType, const char* cacheControl);
   void sendGroupState(bool allowAsync, BulbId& bulbId, RichHttp::Response& response);
 
   void serveSettings();
   void handleUpdateSettings(RequestContext& request);
   void handleUpdateSettingsPost(RequestContext& request);
   void handleUpdateFile(const char* filename);
+  // True if this request uploaded filename completely. Otherwise removes what there is of it.
+  bool takeUpload(const char* filename);
 
   void handleGetRadioConfigs(RequestContext& request);
 
@@ -111,6 +113,7 @@ protected:
   void handleUpdateAlias(RequestContext& request);
   void handleDeleteAliases(RequestContext& request);
   void handleUpdateAliases(RequestContext& request);
+  void handleUploadAliases(RequestContext& request);
 
   void handleCreateBackup(RequestContext& request);
   void handleRestoreBackup(RequestContext& request);
@@ -121,9 +124,12 @@ protected:
   void handleRequest(const JsonObject& request);
   void handleWsEvent(uint8_t num, WStype_t type, uint8_t * payload, size_t length);
 
-  void saveSettings();
+  void saveSettings(RequestContext& request);
 
   File updateFile;
+  // The file received completely by the current request, and the client port it came from
+  const char* completedUpload = nullptr;
+  uint16_t completedUploadPort = 0;
 
   PassthroughAuthProvider<Settings> authProvider;
   RichHttpServer<RichHttp::Generics::Configs::EspressifBuiltin> server;

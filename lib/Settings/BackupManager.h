@@ -13,7 +13,8 @@ public:
         OK,
         INVALID_JSON,
         MISSING_SETTINGS,
-        INVALID_SETTINGS
+        INVALID_SETTINGS,
+        SAVE_FAILED
     };
 
     // The backup holds every password in plaintext, so that a restore is complete

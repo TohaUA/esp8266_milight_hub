@@ -197,7 +197,9 @@ bool GroupState::clearField(GroupStateField field) {
       break;
 
     case GroupStateField::BULB_MODE:
-      clearedAny = isSetBulbMode();
+      // Not isSetBulbMode(): that is also true in night mode, which is stored separately and not
+      // cleared here
+      clearedAny = state.fields._isSetBulbMode;
       state.fields._isSetBulbMode = 0;
 
       // Clear brightness as well
@@ -701,6 +703,10 @@ bool GroupState::clearNonMatchingFields(const GroupState& other) {
 #ifdef STATE_DEBUG
   this->debugState("Result");
 #endif
+
+  if (clearedAny) {
+    setDirty();
+  }
 
   return clearedAny;
 }

@@ -24,11 +24,22 @@ struct GroupAlias {
 
     ~GroupAlias() = default;
 
+    // An alias name is 1 to MAX_ALIAS_LEN bytes long. nullptr is not a valid name.
+    static bool isValidName(const char* name);
+
     bool load(Stream& stream);
     void dump(Stream& stream) const;
 
-    static void loadAliases(Stream& stream, std::map<String, GroupAlias>& aliases);
+    // Returns false if the file is damaged. Aliases before the damage are still loaded.
+    static bool loadAliases(Stream& stream, std::map<String, GroupAlias>& aliases);
+
+    // Checks a whole aliases file without keeping its contents in memory
+    static bool isValidFile(Stream& stream);
+
     static void saveAliases(Stream& stream, const std::map<String, GroupAlias>& aliases);
+
+private:
+    static bool readFile(Stream& stream, std::map<String, GroupAlias>* aliases);
 };
 
 #endif //ESP8266_MILIGHT_HUB_GROUPALIAS_H

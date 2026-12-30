@@ -5,6 +5,10 @@
 #include <IntParsing.h>
 #include <DebugSerial.h>
 
+// Longest useful value is "255,255,255"; this leaves room for spaces. Longer strings are rejected,
+// because the value comes from a request and is copied onto the stack.
+static const size_t COLOR_STRING_BUFFER_SIZE = 32;
+
 ParsedColor ParsedColor::fromRgb(uint16_t r, uint16_t g, uint16_t b) {
   double hsv[3];
   ColorUtils::rgbToHsv(r, g, b, hsv);
@@ -43,7 +47,13 @@ ParsedColor ParsedColor::fromJson(JsonVariant json) {
       g = parsedHex[1];
       b = parsedHex[2];
     } else {
-      char colorCStr[len+1];
+      char colorCStr[COLOR_STRING_BUFFER_SIZE];
+
+      if (len >= sizeof(colorCStr)) {
+        DebugSerial.println(F("GroupState::parseJsonColor - color string is too long"));
+        return ParsedColor{ .success = false };
+      }
+
       uint8_t parsedRgbColors[3] = {0, 0, 0};
 
       strcpy(colorCStr, colorStr);

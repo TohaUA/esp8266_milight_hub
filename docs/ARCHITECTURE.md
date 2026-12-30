@@ -49,6 +49,7 @@ main.cpp (entry point, wires everything together)
   |     +-- MqttClient
   |     +-- BulbStateUpdater
   |     +-- HomeAssistantDiscoveryClient
+  |     +-- DiscoveryPacer        One discovery message per loop
   |
   +-- MiLight/            Protocol engine (core business logic)
   |     +-- MiLightClient         Command dispatcher
@@ -91,6 +92,7 @@ main.cpp (entry point, wires everything together)
   +-- Helpers/            Utilities
         +-- DebugSerial (Serial + Telnet mirror)
         +-- ColorUtils, IntParsing, Units
+        +-- WifiFailover (which network to try after a drop)
 ```
 
 ## Data Flows
@@ -141,7 +143,8 @@ onPacketSentHandler()
   +---> GroupStateStore::get() + patch()   update cached state
   +---> stateStore->set()                  mark dirty, fan out group 0
   +---> MqttClient::sendUpdate()           publish delta (QoS 0)
-  +---> BulbStateUpdater::enqueueUpdate()  queue full state (rate-limited)
+  +---> BulbStateUpdater::enqueueUpdate()  queue full state (rate-limited);
+  |                                        group 0 also queues each changed group
   +---> MiLightHttpServer::handlePacketSent()
             |
             v
@@ -170,8 +173,12 @@ GroupStateStore (facade)
   |     +-- LittleFS
   |
   +-- limitedFlush() (called each loop, rate-limited by stateFlushInterval)
-        |  flushes the most recently used entry, if dirty (entries behind a clean head wait)
-        |  default interval: 10 seconds
+  |     |  flushes the first dirty entry, searching from the head; one write per call
+  |     |  default interval: 10 seconds
+  |
+  +-- flushAll() (every dirty entry, ignoring the interval)
+        |  before applySettings() deletes the store and before planned restarts
+        |  and before an OTA upload starts
 ```
 
 ## Design Patterns
@@ -203,7 +210,7 @@ loop() {
     httpServer->handleClient()        // HTTP + WebSocket
     mqttClient->handleClient()        // MQTT
     bulbStateUpdater->loop()          // Rate-limited MQTT state publish
-    discoveryPacer.loop()             // HA discovery (1 per tick)
+    handleDiscovery()                 // HA discovery (1 per tick)
     udpServers->handleClient()        // UDP gateways
     discoveryServer->handleClient()   // Milight UDP discovery
     handleListen()                    // Radio RX
@@ -241,6 +248,8 @@ setup()
             +-- 180s without success --> restart
 
 loop(), connection lost later
+  |  LED shows led_mode_wifi_failed until reconnected
+  |  the current network is the one actually joined, primary or secondary
   |  every 5s: WiFi.reconnect(), three times
   +-- then switch to the other SSID, if there is one, and repeat
 ```
@@ -279,6 +288,6 @@ See [Key Constraints in CLAUDE.md](../CLAUDE.md#key-constraints). The ones that 
 - **Trade-off**: 256-byte buffer overhead, negligible CPU cost when telnet disconnected
 
 ### ADR-006: Write-then-rename for state persistence
-- **Decision**: Write to a `.tmp` file, `remove()` the old file, then `rename()`, for both Settings and GroupStatePersistence
+- **Decision**: Write to a `.tmp` file, then `rename()` it into place, for both Settings and GroupStatePersistence. Settings checks the stored size first and renames over the old file; GroupStatePersistence calls `remove()` on the old file before the rename
 - **Rationale**: A power loss during the write leaves the old file intact
-- **Trade-off**: Not fully atomic. A power loss between the remove and the rename leaves only the `.tmp` file, which nothing reads back. Write errors are not checked either
+- **Trade-off**: For group state this is not fully atomic. A power loss between the remove and the rename leaves only the `.tmp` file, which nothing reads back, and write errors are not checked. `config.json` and `aliases.bin` are each replaced atomically, but not as a pair

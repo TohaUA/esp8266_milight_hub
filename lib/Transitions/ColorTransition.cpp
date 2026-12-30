@@ -1,5 +1,7 @@
 #include <ColorTransition.h>
 #include <Arduino.h>
+#include <algorithm>
+#include <cstdlib>
 
 ColorTransition::Builder::Builder(size_t id, uint16_t defaultPeriod, const BulbId& bulbId, TransitionFn callback, const ParsedColor& start, const ParsedColor& end)
   : Transition::Builder(id, defaultPeriod, bulbId, callback, calculateMaxDistance(start, end))
@@ -83,8 +85,16 @@ size_t ColorTransition::calculateColorPeriod(ColorTransition* t, const RgbColor&
 }
 
 int16_t ColorTransition::calculateStepSizePart(int16_t distance, size_t duration, size_t period) {
-  double stepSize = (distance / static_cast<double>(duration)) * period;
-  int16_t rounded = std::ceil(std::abs(stepSize));
+  if (distance == 0 || duration == 0) {
+    return distance;
+  }
+
+  // Round up, so that the transition never takes longer than its duration.  Integer math
+  // keeps exact quotients exact.  A step is never longer than the whole distance: when the
+  // period is much longer than the duration, the quotient does not fit in an int16_t.
+  const uint64_t absDistance = std::abs(static_cast<int>(distance));
+  const uint64_t stepSize = (absDistance * period + duration - 1) / duration;
+  int16_t rounded = std::min(stepSize, absDistance);
 
   if (distance < 0) {
     rounded *= -1;
@@ -106,12 +116,13 @@ void ColorTransition::step() {
     lastSaturation = parsedColor.saturation;
   }
 
-  if (!isFinished()) {
+  // The color sent above was the final one, so there is nothing left to do
+  if (currentColor == endColor) {
+    this->sentFinalColor = true;
+  } else {
     Transition::stepValue(currentColor.r, endColor.r, stepSizes.r);
     Transition::stepValue(currentColor.g, endColor.g, stepSizes.g);
     Transition::stepValue(currentColor.b, endColor.b, stepSizes.b);
-  } else {
-    this->sentFinalColor = true;
   }
 }
 

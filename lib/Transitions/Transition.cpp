@@ -1,6 +1,8 @@
 #include <Transition.h>
 #include <Arduino.h>
 #include <cmath>
+#include <algorithm>
+#include <cstdlib>
 
 // transition commands are in seconds, convert to ms.
 const uint16_t Transition::DURATION_UNIT_MULTIPLIER = 1000;
@@ -35,6 +37,9 @@ Transition::Builder& Transition::Builder::setPeriod(size_t period) {
 }
 
 Transition::Builder& Transition::Builder::setDurationAwarePeriod(size_t period, size_t duration, size_t maxSteps) {
+  // There are no steps when the start and end values are equal, but one update is still sent
+  maxSteps = std::max(static_cast<size_t>(1), maxSteps);
+
   if ((period * maxSteps) < duration) {
     setPeriod(std::ceil(duration / static_cast<float>(maxSteps)));
   } else {
@@ -166,11 +171,15 @@ size_t Transition::calculatePeriod(int16_t distance, size_t stepSize, size_t dur
 }
 
 void Transition::stepValue(int16_t& current, int16_t end, int16_t stepSize) {
-  int16_t delta = end - current;
-  if (std::abs(delta) < std::abs(stepSize)) {
-    current += delta;
+  // Take the direction from the remaining distance and move by at least 1, so that this
+  // always reaches the end value and never passes it.
+  const int delta = static_cast<int>(end) - current;
+  const int step = std::max(1, std::abs(static_cast<int>(stepSize)));
+
+  if (std::abs(delta) <= step) {
+    current = end;
   } else {
-    current += stepSize;
+    current += delta > 0 ? step : -step;
   }
 }
 
