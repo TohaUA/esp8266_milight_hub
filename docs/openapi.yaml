@@ -53,8 +53,15 @@ paths:
             schema:
               $ref: '#/components/schemas/Alias'
       responses:
+        500:
+          description: >
+            The change could not be stored. It is active now, but is lost at the next restart.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
         '400':
-          description: A required key is missing or the alias already exists
+          description: A required key is missing, the name is not a string of 1 to 32 bytes, the device type is unknown, or the alias already exists
           content:
             application/json:
               schema:
@@ -114,6 +121,7 @@ paths:
       tags:
         - Aliases
       summary: Update an alias by ID
+      description: Keys that are left out keep their current value.
       parameters:
         - name: id
           in: path
@@ -129,6 +137,9 @@ paths:
               properties:
                 alias:
                   type: string
+                  description: At most 32 bytes in UTF-8
+                  minLength: 1
+                  maxLength: 32
                 device_id:
                   type: integer
                 group_id:
@@ -136,6 +147,19 @@ paths:
                 device_type:
                   $ref: '#/components/schemas/RemoteType'
       responses:
+        500:
+          description: >
+            The change could not be stored. It is active now, but is lost at the next restart.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
+        '400':
+          description: The name is not a string of 1 to 32 bytes, another alias already uses it, or the device type is unknown. Nothing is changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
         '404':
           description: Alias not found
           content:
@@ -159,6 +183,13 @@ paths:
           schema:
             type: integer
       responses:
+        500:
+          description: >
+            The change could not be stored. It is active now, but is lost at the next restart.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
         '404':
           description: Alias not found
           content:
@@ -201,7 +232,7 @@ paths:
                 $ref: '#/components/schemas/UpdateBatch'
       responses:
         400:
-          description: The body is not a non-empty array
+          description: The body is not a non-empty array, or a gateway has a missing or unknown `device_type`. The whole batch is checked first, so nothing is sent.
           content:
             application/json:
               schema:
@@ -220,8 +251,14 @@ paths:
       summary: Download a backup of all aliases in a binary format
       description: >
         After `DELETE /aliases.bin` the file does not exist until settings or an alias are saved, or a
-        file is uploaded. Until then, the connection closes without a response.
+        file is uploaded. Until then, the response is 404.
       responses:
+        '404':
+          description: There is no aliases file
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
         '200':
           description: Successful operation
           content:
@@ -244,6 +281,21 @@ paths:
                   type: string
                   format: binary
       responses:
+        500:
+          description: >
+            The change could not be stored. It is active now, but is lost at the next restart.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
+        '400':
+          description: >
+            No file was received, it is not a complete aliases file, or it could not be stored. The
+            aliases are unchanged.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
         '200':
           description: Backup uploaded and aliases restored successfully
           content:
@@ -255,6 +307,13 @@ paths:
         - Aliases
       summary: Delete all aliases
       responses:
+        500:
+          description: >
+            The change could not be stored. It is active now, but is lost at the next restart.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
         '200':
           description: All aliases deleted
           content:
@@ -281,7 +340,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/BooleanResponse'
         503:
-          description: MQTT has not been configured since the hub started
+          description: MQTT is not configured
           content:
             application/json:
               schema:
@@ -382,6 +441,13 @@ paths:
                   - restart
                   - clear_wifi_config
       responses:
+        500:
+          description: >
+            `clear_wifi_config` could not be stored. The hub does not restart.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
         200:
           description: command handled successfully.  The body is JSON text sent as `text/plain`.
           content:
@@ -422,6 +488,13 @@ paths:
             schema:
               $ref: '#/components/schemas/Settings'
       responses:
+        500:
+          description: >
+            The change could not be stored. It is active now, but is lost at the next restart.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
         200:
           description: success
           content:
@@ -446,11 +519,10 @@ paths:
         therefore clears the saved network.
 
 
-        **The file is not checked first, and the response is 200 even if it is bad.** If any field is
-        invalid, the whole file is ignored and every setting except the passwords returns to its
-        default. That includes the admin username, so the login is switched off. If the file is not
-        valid JSON, the same happens and the passwords are lost too at the next restart. Use PUT to
-        have the fields validated.
+        The file is checked first. If it is missing, incomplete, not a JSON object, has an invalid
+        field or cannot be saved, the response is 400 and nothing changes. A valid file without
+        `admin_username` clears the username, which switches the login off. Aliases are kept, unless
+        the file contains `group_id_aliases`.
       requestBody:
         content:
           multipart/form-data:
@@ -461,6 +533,12 @@ paths:
                   type: string
                   format: binary
       responses:
+        400:
+          description: No file was received, or it is not valid; `error` says why. Nothing was changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
         200:
           description: success
           content:
@@ -480,6 +558,12 @@ paths:
       parameters:
         - $ref: '#/components/parameters/RemoteType'
       responses:
+        400:
+          description: Unknown remote type
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooleanResponse'
         408:
           description: No packet was received within 30 seconds
           content:
@@ -934,6 +1018,9 @@ components:
       properties:
         alias:
           type: string
+          description: At most 32 bytes in UTF-8
+          minLength: 1
+          maxLength: 32
         id:
           type: integer
         device_id:
@@ -1279,7 +1366,12 @@ components:
         transition:
           type: number
           description: >
-            Enables a transition from current state to the provided state.
+            Duration in seconds of a transition from the current state to the provided state.  Applies to
+            `status`/`state`, `hue`, `saturation`, `color`, `kelvin`, `temperature`, `color_temp`, `level`
+            and `brightness`.  `mode`, `effect`, `command` and `commands` cannot be transitioned and are
+            applied immediately.  Ignored if `effect`, `command` or `commands` selects `night_mode`:
+            everything is then applied immediately.  If the bulb is off and `status` is `ON`, it fades up
+            to full brightness unless `level` or `brightness` is given.
           example: 2.0
         color_mode:
           $ref: '#/components/schemas/ColorMode'
@@ -1519,7 +1611,7 @@ components:
           description: LED mode when connecting to WiFi
         led_mode_wifi_failed:
           $ref: '#/components/schemas/LedMode'
-          description: LED mode when the WiFi setup portal times out, just before the hub restarts.  Currently has no visible effect, because the LED stays off until the restart.
+          description: LED mode while the WiFi connection is lost, and for ten seconds when the WiFi setup portal times out, before the hub restarts
         led_mode_operating:
           $ref: '#/components/schemas/LedMode'
           description: LED mode when operating normally

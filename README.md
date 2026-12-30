@@ -114,7 +114,7 @@ If nobody finishes the setup within three minutes, the hub restarts and tries ag
 The network you join this way is saved in the settings. Under Settings -> Network you can change it and add a second one.
 
 * **At boot** the hub tries the primary network, then the secondary, for 20 seconds each. If both fail it opens the setup network again. Before that it may retry the network stored by the WiFi chip for up to another 100 seconds, so allow two to three minutes. Set "Portal on Fail" (`wifi_portal_on_fail`) to Disabled to make it keep retrying the saved networks instead.
-* **When the connection drops** it retries the current network three times, five seconds apart, then switches to the other one, and keeps alternating. If the hub had joined the secondary at boot, it goes through one extra round on the secondary before trying the primary.
+* **When the connection drops** it retries the current network three times, five seconds apart, then switches to the other one, and keeps alternating.
 * Changing a network name, password, static IP setting, DNS server or "Portal on Fail" restarts the hub. Changing the hostname or WiFi mode does not.
 
 #### Get IP Address
@@ -295,6 +295,8 @@ will transition from whatever the current brightness is to `brightness=255` over
   {"status":"ON","transition":10}
   ```
   will turn the bulb on, immediately set the brightness to 0, and then transition to brightness=255 over 10 seconds.  If you specify a brightness value, the transition will stop there instead of 255.  If the hub already considers the bulb on, this command does nothing; specify a brightness to start a transition in that case.
+* `mode`, `effect`, `command` and `commands` can't be transitioned.  If they are sent together with `transition`, they are applied immediately, and the other fields are transitioned as usual.  The transitioned fields are sent later, so they win if they conflict: `{"hue":100,"mode":3,"transition":5}` ends in color mode.
+* `transition` is ignored if the command selects `night_mode` (through `effect`, `command` or `commands`), because later brightness or color updates would end night mode.
 
 ## Telnet Debug Console
 
@@ -317,9 +319,10 @@ telnet <device-ip> 23
 Some ESP boards have a built-in LED, on pin #2.  This LED will flash to indicate the current status of the hub:
 
 * Connecting to WiFi at boot, or waiting for setup: fast flashing, about five times per second.  See [Configure WiFi](#configure-wifi).
-* Running: a short blip every 1.5 seconds. This starts at the first WiFi connection and does not change if the connection drops later.
+* Running: a short blip every 1.5 seconds.
+* WiFi connection lost: the LED stays on until the hub reconnects (`led_mode_wifi_failed`).
 * Packets sending/receiving: three rapid flashes.
-* WiFi setup timed out: the LED stays off for ten seconds, then the hub restarts. (`led_mode_wifi_failed` is meant to control this, but currently has no visible effect.)
+* WiFi setup timed out: the LED stays on for ten seconds (`led_mode_wifi_failed`), then the hub restarts.
 
 You can change each of these under Settings -> Hardware: "LED Mode: WiFi in Config Mode" (`led_mode_wifi_config`), "LED Mode: Idle" (`led_mode_operating`), "LED Mode: Packet Sent/Received" (`led_mode_packet`) and "LED Mode: WiFi Connection Failed" (`led_mode_wifi_failed`). The choices are:
 

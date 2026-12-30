@@ -129,6 +129,31 @@ String Settings::validateEnum(
 }
 
 String Settings::validate(JsonObject obj) const {
+  String err = validateFields(obj);
+  return err.length() > 0 ? err : validateWifiSsids(obj, wifiSsid);
+}
+
+String Settings::validateWifiSsids(JsonObject obj, const String& currentSsid) {
+  // Secondary WiFi requires primary
+  if (obj.containsKey(FPSTR(SettingsKeys::WIFI_SSID_SECONDARY))) {
+    const char* secondary = obj[FPSTR(SettingsKeys::WIFI_SSID_SECONDARY)].as<const char*>();
+    if (secondary && strlen(secondary) > 0) {
+      // Check if primary is being set in same request, or already configured
+      const char* primary = nullptr;
+      if (obj.containsKey(FPSTR(SettingsKeys::WIFI_SSID))) {
+        primary = obj[FPSTR(SettingsKeys::WIFI_SSID)].as<const char*>();
+      }
+      if ((!primary || strlen(primary) == 0) && currentSsid.length() == 0) {
+        return F("wifi_ssid_secondary: primary wifi_ssid must be set first");
+      }
+    }
+  }
+
+  return String();
+}
+
+// Every error starts with "<key>:"; patchValidFields() relies on it.
+String Settings::validateFields(JsonObject obj) {
   String err;
 
   // --- String lengths ---
@@ -168,21 +193,6 @@ String Settings::validate(JsonObject obj) const {
     return err;
   if ((err = validateStringLen(obj, FPSTR(SettingsKeys::WIFI_DNS), 15)).length())
     return err;
-
-  // Secondary WiFi requires primary
-  if (obj.containsKey(FPSTR(SettingsKeys::WIFI_SSID_SECONDARY))) {
-    const char* secondary = obj[FPSTR(SettingsKeys::WIFI_SSID_SECONDARY)].as<const char*>();
-    if (secondary && strlen(secondary) > 0) {
-      // Check if primary is being set in same request, or already configured
-      const char* primary = nullptr;
-      if (obj.containsKey(FPSTR(SettingsKeys::WIFI_SSID))) {
-        primary = obj[FPSTR(SettingsKeys::WIFI_SSID)].as<const char*>();
-      }
-      if ((!primary || strlen(primary) == 0) && wifiSsid.length() == 0) {
-        return F("wifi_ssid_secondary: primary wifi_ssid must be set first");
-      }
-    }
-  }
 
   // hostname: 1-63 chars
   if (obj.containsKey(FPSTR(SettingsKeys::HOSTNAME))) {
@@ -398,6 +408,113 @@ String Settings::patch(JsonObject parsedSettings) {
     return validationError;
   }
 
+  applyFields(parsedSettings);
+  return String();
+}
+
+String Settings::replaceFrom(Stream& stream) {
+  JsonDocument doc;
+  auto error = deserializeJson(doc, stream);
+
+  if (error) {
+    return String(F("invalid JSON: ")) + error.c_str();
+  }
+  if (!doc.is<JsonObject>()) {
+    return F("settings must be a JSON object");
+  }
+
+  JsonObject parsedSettings = doc.as<JsonObject>();
+  String validationError = validateReplacement(parsedSettings);
+  if (validationError.length() > 0) {
+    return validationError;
+  }
+
+  return replaceAndSave(parsedSettings, doc) ? String() : String(F("failed to save settings"));
+}
+
+String Settings::validateReplacement(JsonObject parsedSettings) {
+  // The current wifi_ssid does not count, because a replacement resets it
+  String err = validateFields(parsedSettings);
+  return err.length() > 0 ? err : validateWifiSsids(parsedSettings, String());
+}
+
+bool Settings::replaceAndSave(JsonObject parsedSettings, JsonDocument& owner) {
+  // On the heap: too large for the ESP8266 stack this deep inside a request
+  std::unique_ptr<Settings> next(new Settings());
+  next->adminPassword = adminPassword;
+  next->mqttPassword = mqttPassword;
+  next->wifiPassword = wifiPassword;
+  next->wifiPasswordSecondary = wifiPasswordSecondary;
+  next->applyFields(parsedSettings);
+
+  const bool keepAliases = !parsedSettings.containsKey(FPSTR(SettingsKeys::GROUP_ID_ALIASES));
+
+  // Saving builds a document of its own, so free this one first
+  owner.clear();
+
+  if (!next->saveFiles(true, !keepAliases)) {
+    if (!keepAliases) {
+      // The new aliases may be in place already. Put back the current ones.
+      saveFiles(false, true);
+    }
+    return false;
+  }
+
+  // Swap the aliases that stay instead of copying them. This keeps iterators valid, and HA
+  // discovery may be holding some.
+  std::map<String, GroupAlias> aliases;
+  std::map<uint32_t, BulbId> deletedAliases;
+  deletedAliases.swap(deletedGroupIdAliases);
+  if (keepAliases) {
+    aliases.swap(groupIdAliases);
+    next->groupIdAliasNextId = groupIdAliasNextId;
+  }
+  else {
+    // HA discovery skips the bulbs that have an alias again
+    for (const auto& alias : groupIdAliases) {
+      deletedAliases[alias.second.bulbId.getCompactId()] = alias.second.bulbId;
+    }
+    aliases.swap(next->groupIdAliases);
+  }
+
+  *this = *next;
+  groupIdAliases.swap(aliases);
+  deletedGroupIdAliases.swap(deletedAliases);
+  return true;
+}
+
+bool Settings::patchValidFields(JsonObject parsedSettings) {
+  bool allValid = true;
+  String error;
+
+  while ((error = validateFields(parsedSettings)).length() > 0) {
+    DebugSerial.print(F("Ignoring invalid saved setting: "));
+    DebugSerial.println(error);
+    allValid = false;
+
+    const String key = error.substring(0, error.indexOf(':'));
+    if (!parsedSettings.containsKey(key)) {
+      return false; // cannot happen while errors start with the key; never loop forever
+    }
+
+    // A login that is too long still works. Dropping it would switch authentication off.
+    if (parsedSettings[key].is<const char*>()) {
+      if (key == String(FPSTR(SettingsKeys::ADMIN_USERNAME))) {
+        adminUsername = parsedSettings[key].as<const char*>();
+      }
+      else if (key == String(FPSTR(SettingsKeys::ADMIN_PASSWORD))) {
+        adminPassword = parsedSettings[key].as<const char*>();
+      }
+    }
+
+    parsedSettings.remove(key);
+  }
+
+  applyFields(parsedSettings);
+  return allValid;
+}
+
+void Settings::applyFields(JsonObject parsedSettings) {
   this->setIfPresent(parsedSettings, FPSTR(SettingsKeys::ADMIN_USERNAME), adminUsername);
   // Skip redacted sentinel "***" so saving settings back doesn't clobber real password
   if (
@@ -526,8 +643,6 @@ String Settings::patch(JsonObject parsedSettings) {
   if (parsedSettings.containsKey(FPSTR(SettingsKeys::GROUP_ID_ALIASES))) {
     parseGroupIdAliases(parsedSettings);
   }
-
-  return String();
 }
 
 std::map<String, GroupAlias>::const_iterator
@@ -567,6 +682,8 @@ void Settings::parseGroupIdAliases(JsonObject json) {
     // If added this round, do not mark as deleted.
     deletedGroupIdAliases.erase(bulbId.getCompactId());
   }
+
+  groupIdAliasNextId = id;
 }
 
 void Settings::dumpGroupIdAliases(JsonObject json) {
@@ -605,32 +722,30 @@ bool Settings::loadAliases(Settings& settings) {
 
 bool Settings::load(Settings& settings) {
   bool shouldInit = false;
+  bool parsed = true;
+  bool allValid = true;
+
+  // Aliases have their own file, so they are reloaded even if the settings file is unreadable
+  settings.groupIdAliases.clear();
 
   if (ProjectFS.exists(SETTINGS_FILE)) {
-    // Clear in-memory settings. Passwords survive the reset so that a file holding the "***"
-    // sentinel (a GET /settings response uploaded back through POST /settings) does not wipe
-    // them. At boot they are empty anyway.
-    settings.resetPreservingPasswords();
-
     File f = ProjectFS.open(SETTINGS_FILE, "r");
 
     JsonDocument json;
     auto error = deserializeJson(json, f);
     f.close();
 
-    if (!error) {
-      JsonObject parsedSettings = json.as<JsonObject>();
-      settings.patch(parsedSettings);
+    if (!error && json.is<JsonObject>()) {
+      // Clear in-memory settings. Passwords survive the reset so that a file holding the "***"
+      // sentinel does not wipe them. At boot they are empty anyway.
+      settings.resetPreservingPasswords();
+      allValid = settings.patchValidFields(json.as<JsonObject>());
     }
     else {
+      // Never print the contents: the file holds passwords and this stream is mirrored to telnet
       DebugSerial.print(F("Error parsing saved settings file: "));
-      DebugSerial.println(error.c_str());
-      DebugSerial.println(F("contents:"));
-
-      f = ProjectFS.open(SETTINGS_FILE, "r");
-      DebugSerial.println(f.readString());
-
-      return false;
+      DebugSerial.println(error ? error.c_str() : "not a JSON object");
+      parsed = false;
     }
   }
   else {
@@ -640,51 +755,165 @@ bool Settings::load(Settings& settings) {
   // If we loaded aliases from the settings file but not the aliases file,
   // port them over to the aliases file.
   const bool settingKeyAliasesEmpty = settings.groupIdAliases.empty();
-  const bool aliasesFileEmpty = loadAliases(settings);
+  const bool aliasesFileExists = loadAliases(settings);
 
-  if (!settingKeyAliasesEmpty && aliasesFileEmpty) {
+  if (!settingKeyAliasesEmpty && !aliasesFileExists) {
     DebugSerial.println(F("Porting aliases from settings file to aliases file"));
     shouldInit = true;
   }
 
-  if (shouldInit) {
+  // Saving after skipping an invalid field would overwrite it with its default
+  if (shouldInit && allValid) {
     settings.save();
   }
 
-  return true;
+  return parsed;
 }
 
-void Settings::save() {
-  File f = ProjectFS.open("/config.json.tmp", "w");
+namespace {
+// Counts the bytes meant for a file, to compare with what the filesystem really stored
+class CountingStream : public Stream {
+public:
+  explicit CountingStream(Stream& target)
+    : target(target) {}
 
+  size_t write(uint8_t b) override {
+    return write(&b, 1);
+  }
+  size_t write(const uint8_t* buffer, size_t size) override {
+    total += size;
+    return target.write(buffer, size);
+  }
+  int available() override {
+    return 0;
+  }
+  int read() override {
+    return -1;
+  }
+  int peek() override {
+    return -1;
+  }
+  void flush() override {
+    target.flush();
+  }
+
+  size_t total = 0;
+
+private:
+  Stream& target;
+};
+
+// write returns false if it could not produce the whole content
+template <typename Writer> bool writeFile(const char* path, Writer write) {
+  File f = ProjectFS.open(path, "w");
   if (!f) {
-    DebugSerial.println(F("Opening settings temp file failed"));
-    return;
-  }
-  else {
-    WriteBufferingStream writer{f, 64};
-    serialize(writer);
-    writer.flush();
-    f.close();
-
-    ProjectFS.remove(SETTINGS_FILE);
-    ProjectFS.rename("/config.json.tmp", SETTINGS_FILE);
+    DebugSerial.printf("Opening %s failed\n", path);
+    return false;
   }
 
-  File aliasesFile = ProjectFS.open("/aliases.bin.tmp", "w");
+  CountingStream counter{f};
+  WriteBufferingStream writer{counter, 64};
+  const bool written = write(writer);
+  writer.flush();
+  f.close();
 
-  if (!aliasesFile) {
-    DebugSerial.println(F("Opening aliases temp file failed"));
-  }
-  else {
-    WriteBufferingStream aliases{aliasesFile, 64};
-    GroupAlias::saveAliases(aliases, groupIdAliases);
-    aliases.flush();
-    aliasesFile.close();
+  // A full filesystem may only show when the file is closed, so check the stored size
+  f = ProjectFS.open(path, "r");
+  const bool complete = written && f && f.size() == counter.total;
+  f.close();
 
-    ProjectFS.remove(ALIASES_FILE);
-    ProjectFS.rename("/aliases.bin.tmp", ALIASES_FILE);
+  if (!complete) {
+    DebugSerial.printf("Writing %s failed\n", path);
+    ProjectFS.remove(path);
   }
+  return complete;
+}
+} // namespace
+
+bool Settings::save() {
+  return saveFiles(true, true);
+}
+
+namespace {
+bool copySettingsFile(const char* from, const char* to) {
+  File source = ProjectFS.open(from, "r");
+  if (!source) {
+    return false;
+  }
+
+  const bool copied = writeFile(to, [&source](Stream& stream) {
+    uint8_t buffer[64];
+    while (source.available()) {
+      const size_t length = source.read(buffer, sizeof(buffer));
+      if (length == 0 || stream.write(buffer, length) != length) {
+        return false;
+      }
+    }
+    return true;
+  });
+  source.close();
+  return copied;
+}
+
+bool isSettingsFile(const char* path) {
+  File f = ProjectFS.open(path, "r");
+  if (!f) {
+    return false;
+  }
+
+  JsonDocument json;
+  const bool valid = !deserializeJson(json, f) && json.is<JsonObject>();
+  f.close();
+  return valid;
+}
+} // namespace
+
+bool Settings::loadAtBoot(Settings& settings) {
+  // Without a settings file load() would save the defaults
+  bool loaded = ProjectFS.exists(SETTINGS_FILE) && load(settings);
+
+  if (!loaded && isSettingsFile(SETTINGS_COPY_FILE) && copySettingsFile(SETTINGS_COPY_FILE, SETTINGS_TEMP_FILE) &&
+      ProjectFS.rename(SETTINGS_TEMP_FILE, SETTINGS_FILE)) {
+    DebugSerial.println(F("Settings file missing or damaged: using the copy from the last save"));
+    loaded = load(settings);
+  }
+  else if (!ProjectFS.exists(SETTINGS_FILE)) {
+    loaded = load(settings);
+  }
+
+  // Older firmware kept no copy
+  if (loaded && !ProjectFS.exists(SETTINGS_COPY_FILE)) {
+    copySettingsFile(SETTINGS_FILE, SETTINGS_COPY_FILE);
+  }
+  return loaded;
+}
+
+bool Settings::saveFiles(bool config, bool aliases) {
+  // Write the files completely before replacing any
+  bool saved = (!config || writeFile(SETTINGS_TEMP_FILE, [this](Stream& stream) { return serialize(stream); })) &&
+    (!aliases || writeFile(ALIASES_TEMP_FILE, [this](Stream& stream) {
+       GroupAlias::saveAliases(stream, groupIdAliases);
+       return true;
+     }));
+
+  // rename() replaces an existing file, so there is no moment without one
+  if (saved) {
+    saved = (!aliases || ProjectFS.rename(ALIASES_TEMP_FILE, ALIASES_FILE)) &&
+      (!config || ProjectFS.rename(SETTINGS_TEMP_FILE, SETTINGS_FILE));
+    if (!saved) {
+      DebugSerial.println(F("Replacing the settings files failed"));
+    }
+  }
+
+  if (!saved) {
+    ProjectFS.remove(SETTINGS_TEMP_FILE);
+    ProjectFS.remove(ALIASES_TEMP_FILE);
+  }
+  else if (config) {
+    // For loadAtBoot(). The settings themselves are safe, so a failure here is only logged.
+    copySettingsFile(SETTINGS_FILE, SETTINGS_COPY_FILE);
+  }
+  return saved;
 }
 
 void Settings::resetPreservingPasswords() {
@@ -693,7 +922,13 @@ void Settings::resetPreservingPasswords() {
   const String wifiPassword = this->wifiPassword;
   const String wifiPasswordSecondary = this->wifiPasswordSecondary;
 
+  // Home Assistant removals that are still waiting to be published
+  std::map<uint32_t, BulbId> pendingRemovals;
+  pendingRemovals.swap(this->deletedGroupIdAliases);
+
   *this = Settings();
+
+  this->deletedGroupIdAliases.swap(pendingRemovals);
 
   this->adminPassword = adminPassword;
   this->mqttPassword = mqttPassword;
@@ -701,7 +936,7 @@ void Settings::resetPreservingPasswords() {
   this->wifiPasswordSecondary = wifiPasswordSecondary;
 }
 
-void Settings::serialize(Print& stream, const bool prettyPrint) const {
+bool Settings::serialize(Print& stream, const bool prettyPrint) const {
   JsonDocument root;
 
   root[FPSTR(SettingsKeys::ADMIN_USERNAME)] = this->adminUsername;
@@ -779,6 +1014,8 @@ void Settings::serialize(Print& stream, const bool prettyPrint) const {
   else {
     serializeJson(root, stream);
   }
+
+  return !root.overflowed();
 }
 
 String Settings::mqttServer() {

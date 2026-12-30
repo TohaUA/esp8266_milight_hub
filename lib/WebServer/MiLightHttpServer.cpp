@@ -23,20 +23,38 @@
 
 using namespace std::placeholders;
 
+// The page names the bundles, so browsers must ask for it again after a firmware update. The bundle
+// URLs contain a hash of the content, so what they serve never changes.
+static const char CACHE_CONTROL_PAGE[] = "no-cache";
+static const char CACHE_CONTROL_BUNDLE[] = "public, max-age=31536000";
+
 void MiLightHttpServer::begin() {
   server.buildHandler("/").onSimple(
-    HTTP_GET, std::bind(&MiLightHttpServer::handleServe_P, this, index_html_gz, index_html_gz_len, "text/html")
+    HTTP_GET,
+    std::bind(
+      &MiLightHttpServer::handleServe_P, this, index_html_gz, index_html_gz_len, "text/html", CACHE_CONTROL_PAGE
+    )
   );
 
   server.buildHandler(bundle_css_filename)
     .onSimple(
-      HTTP_GET, std::bind(&MiLightHttpServer::handleServe_P, this, bundle_css_gz, bundle_css_gz_len, "text/css")
+      HTTP_GET,
+      std::bind(
+        &MiLightHttpServer::handleServe_P, this, bundle_css_gz, bundle_css_gz_len, "text/css", CACHE_CONTROL_BUNDLE
+      )
     );
 
   server.buildHandler(bundle_js_filename)
     .onSimple(
       HTTP_GET,
-      std::bind(&MiLightHttpServer::handleServe_P, this, bundle_js_gz, bundle_js_gz_len, "application/javascript")
+      std::bind(
+        &MiLightHttpServer::handleServe_P,
+        this,
+        bundle_js_gz,
+        bundle_js_gz_len,
+        "application/javascript",
+        CACHE_CONTROL_BUNDLE
+      )
     );
 
   server.buildHandler("/settings")
@@ -45,7 +63,7 @@ void MiLightHttpServer::begin() {
     .on(
       HTTP_POST,
       std::bind(&MiLightHttpServer::handleUpdateSettingsPost, this, _1),
-      std::bind(&MiLightHttpServer::handleUpdateFile, this, SETTINGS_FILE)
+      std::bind(&MiLightHttpServer::handleUpdateFile, this, SETTINGS_UPLOAD_FILE)
     );
 
   server.buildHandler("/backup")
@@ -97,12 +115,20 @@ void MiLightHttpServer::begin() {
     .on(HTTP_POST, std::bind(&MiLightHttpServer::handleCreateAlias, this, _1));
 
   server.buildHandler("/aliases.bin")
-    .on(HTTP_GET, std::bind(&MiLightHttpServer::serveFile, this, ALIASES_FILE, APPLICATION_OCTET_STREAM))
+    .on(
+      HTTP_GET,
+      [this](RequestContext& request) {
+        if (!serveFile(ALIASES_FILE, APPLICATION_OCTET_STREAM)) {
+          request.response.setCode(404);
+          request.response.json[F("error")] = F("Aliases file not found");
+        }
+      }
+    )
     .on(HTTP_DELETE, std::bind(&MiLightHttpServer::handleDeleteAliases, this, _1))
     .on(
       HTTP_POST,
-      std::bind(&MiLightHttpServer::handleUpdateAliases, this, _1),
-      std::bind(&MiLightHttpServer::handleUpdateFile, this, ALIASES_FILE)
+      std::bind(&MiLightHttpServer::handleUploadAliases, this, _1),
+      std::bind(&MiLightHttpServer::handleUpdateFile, this, ALIASES_UPLOAD_FILE)
     );
 
   server.buildHandler("/aliases/:id")
@@ -111,7 +137,14 @@ void MiLightHttpServer::begin() {
 
   server.buildHandler("/mqtt/sync").on(HTTP_POST, [this](RequestContext& request) { handleSyncMqtt(request); });
 
-  server.buildHandler("/firmware").handleOTA();
+  // The library's OTA handlers restart the device themselves, so bulb state is saved up front.
+  // Nothing else runs until the upload is over, so there is no later state to lose.
+  server.buildHandler("/firmware").on(HTTP_POST, RichHttpConfig::OtaSuccessHandlerFn, [this](RequestContext& request) {
+    if (server.upload().status == UPLOAD_FILE_START) {
+      stateStore->flushAll();
+    }
+    RichHttpConfig::OtaHandlerFn(request);
+  });
 
   server.clearBuilders();
 
@@ -129,6 +162,8 @@ void MiLightHttpServer::onAbout(AboutHandler handler) {
 }
 
 void MiLightHttpServer::handleClient() {
+  // An upload counts only for the request that carried it
+  completedUpload = nullptr;
   server.handleClient();
   wsServer.loop();
 }
@@ -153,13 +188,13 @@ void MiLightHttpServer::handleSystemPost(RequestContext& request) {
 
       delay(100);
 
+      stateStore->flushAll();
       ESP.restart();
 
       handled = true;
     }
     else if (requestBody[GroupStateFieldNames::COMMAND] == "clear_wifi_config") {
       DebugSerial.println(F("Resetting Wifi and then Restarting..."));
-      server.send_P(200, TEXT_PLAIN, PSTR("{\"success\": true}"));
 
       // Credentials also live in /config.json; erasing only the SDK store would reconnect
       // to the same network on the next boot instead of opening the config portal. The static
@@ -172,7 +207,16 @@ void MiLightHttpServer::handleSystemPost(RequestContext& request) {
       settings.wifiStaticIPGateway = "";
       settings.wifiStaticIPNetmask = "";
       settings.wifiDns = "";
-      settings.save();
+
+      if (!settings.save()) {
+        // Restarting now would join the same network again
+        Settings::load(settings);
+        request.response.setCode(500);
+        request.response.json[F("success")] = false;
+        request.response.json[F("error")] = F("failed to save settings");
+        return;
+      }
+      server.send_P(200, TEXT_PLAIN, PSTR("{\"success\": true}"));
 
       delay(100);
 #ifdef ESP8266
@@ -183,6 +227,7 @@ void MiLightHttpServer::handleSystemPost(RequestContext& request) {
       delay(1000);
 #endif
       delay(100);
+      stateStore->flushAll();
       ESP.restart();
 
       handled = true;
@@ -263,20 +308,59 @@ bool MiLightHttpServer::serveFile(const char* file, const char* contentType) {
   return false;
 }
 
+// filename must be a temporary file: the request handler decides, through takeUpload(), what
+// happens to it. After an error updateFile stays closed, so the upload never counts as complete.
 void MiLightHttpServer::handleUpdateFile(const char* filename) {
   HTTPUpload& upload = server.upload();
 
   if (upload.status == UPLOAD_FILE_START) {
+    completedUpload = nullptr;
     updateFile = ProjectFS.open(filename, "w");
+    if (!updateFile) {
+      DebugSerial.printf("Opening %s failed\n", filename);
+    }
   }
   else if (upload.status == UPLOAD_FILE_WRITE) {
-    if (updateFile.write(upload.buf, upload.currentSize) != upload.currentSize) {
-      DebugSerial.println(F("Error updating web file"));
+    if (updateFile && updateFile.write(upload.buf, upload.currentSize) != upload.currentSize) {
+      DebugSerial.printf("Writing %s failed\n", filename);
+      updateFile.close();
     }
   }
   else if (upload.status == UPLOAD_FILE_END) {
-    updateFile.close();
+    if (updateFile) {
+      updateFile.close();
+
+      // A full filesystem may only show when the file is closed, so check the stored size
+      File stored = ProjectFS.open(filename, "r");
+      if (stored && stored.size() == upload.totalSize) {
+        completedUpload = filename;
+        completedUploadPort = server.client().remotePort();
+      }
+      stored.close();
+    }
   }
+  else if (upload.status == UPLOAD_FILE_ABORTED) {
+    // Can also follow UPLOAD_FILE_END. The request handler does not run after this.
+    completedUpload = nullptr;
+    updateFile.close();
+    ProjectFS.remove(filename);
+  }
+}
+
+bool MiLightHttpServer::takeUpload(const char* filename) {
+  // The server can drop a request after its upload completed, without calling any handler. The
+  // connection is closed then, so the port tells that upload from one made by this request.
+  const bool complete = completedUpload != nullptr && strcmp(completedUpload, filename) == 0 &&
+    completedUploadPort == server.client().remotePort();
+  completedUpload = nullptr;
+
+  if (!complete) {
+    updateFile.close();
+    if (ProjectFS.exists(filename)) {
+      ProjectFS.remove(filename);
+    }
+  }
+  return complete;
 }
 
 void MiLightHttpServer::handleUpdateSettings(RequestContext& request) {
@@ -290,19 +374,30 @@ void MiLightHttpServer::handleUpdateSettings(RequestContext& request) {
       request.response.json[F("error")] = error;
       return;
     }
-    saveSettings();
-
-    request.response.json["success"] = true;
-    DebugSerial.println(F("Settings successfully updated"));
+    saveSettings(request);
   }
 }
 
 void MiLightHttpServer::handleUpdateSettingsPost(RequestContext& request) {
-  // The upload was written to /config.json as received. If it came from GET /settings its
-  // passwords are "***": load() keeps the current ones for those, and saving writes the real
-  // values back so the sentinel never stays on disk.
-  if (Settings::load(settings)) {
-    settings.save();
+  String error;
+
+  if (!takeUpload(SETTINGS_UPLOAD_FILE)) {
+    error = F("no settings file received, or it could not be stored");
+  }
+  else {
+    // If the file came from GET /settings its passwords are "***": replaceFrom() keeps the
+    // current ones for those and writes the real values to disk.
+    File file = ProjectFS.open(SETTINGS_UPLOAD_FILE, "r");
+    error = settings.replaceFrom(file);
+    file.close();
+    ProjectFS.remove(SETTINGS_UPLOAD_FILE);
+  }
+
+  if (error.length() > 0) {
+    request.response.setCode(400);
+    request.response.json[F("success")] = false;
+    request.response.json[F("error")] = error;
+    return;
   }
 
   if (this->settingsSavedHandler) {
@@ -397,16 +492,14 @@ void MiLightHttpServer::handleListenGateway(RequestContext& request) {
   if (!listenAll) {
     String strType(request.pathVariables.get("type"));
     tmpRemoteConfig = MiLightRemoteConfig::fromType(strType);
+
+    if (tmpRemoteConfig == NULL) {
+      request.response.setCode(400);
+      request.response.json["error"] = "Unknown device type supplied";
+      return;
+    }
+
     milightClient->prepare(tmpRemoteConfig, 0, 0);
-  }
-
-  if (tmpRemoteConfig == NULL && !listenAll) {
-    request.response.setCode(400);
-    request.response.json["error"] = "Unknown device type supplied";
-    return;
-  }
-
-  if (tmpRemoteConfig != NULL) {
     radio = radios->switchRadio(tmpRemoteConfig);
   }
 
@@ -430,7 +523,9 @@ void MiLightHttpServer::handleListenGateway(RequestContext& request) {
 
     if (radios->available()) {
       size_t packetLen = radios->read(packet);
-      remoteConfig = MiLightRemoteConfig::fromReceivedPacket(radio->config(), packet, packetLen);
+      if (packetLen > 0) {
+        remoteConfig = MiLightRemoteConfig::fromReceivedPacket(radio->config(), packet, packetLen);
+      }
     }
 
     yield();
@@ -732,12 +827,14 @@ void MiLightHttpServer::handlePacketSent(
   }
 }
 
-void MiLightHttpServer::handleServe_P(const char* data, size_t length, const char* contentType) {
+void MiLightHttpServer::handleServe_P(
+  const char* data, size_t length, const char* contentType, const char* cacheControl
+) {
   const size_t CHUNK_SIZE = 4096;
 
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
   server.sendHeader("Content-Encoding", "gzip");
-  server.sendHeader("Cache-Control", "public, max-age=31536000");
+  server.sendHeader("Cache-Control", cacheControl);
   server.send(200, contentType);
 
   WiFiClient client = server.client();
@@ -887,6 +984,37 @@ void MiLightHttpServer::handleListAliases(RequestContext& request) {
   }
 }
 
+// Checks the alias name and device type of a request to create or update an alias. current is the
+// alias being updated, or end() for a new one. Returns the first error, or an empty string.
+static String validateAliasRequest(
+  const Settings& settings, JsonObject body, std::map<String, GroupAlias>::const_iterator current
+) {
+  if (body.containsKey(F("alias"))) {
+    const char* name = body[F("alias")].as<const char*>();
+
+    if (!GroupAlias::isValidName(name)) {
+      char buffer[60];
+      snprintf_P(buffer, sizeof(buffer), PSTR("alias must be a string of 1 to %d bytes"), MAX_ALIAS_LEN);
+      return buffer;
+    }
+
+    std::map<String, GroupAlias>::const_iterator existing = settings.groupIdAliases.find(name);
+    if (existing != settings.groupIdAliases.end() && existing != current) {
+      return String(F("Alias already exists: ")) + name;
+    }
+  }
+
+  if (
+    body.containsKey(GroupStateFieldNames::DEVICE_TYPE) &&
+    MiLightRemoteTypeHelpers::remoteTypeFromString(body[GroupStateFieldNames::DEVICE_TYPE].as<const char*>()) ==
+      REMOTE_TYPE_UNKNOWN
+  ) {
+    return F("Unknown device type");
+  }
+
+  return String();
+}
+
 void MiLightHttpServer::handleCreateAlias(RequestContext& request) {
   JsonObject body = request.getJsonBody().as<JsonObject>();
 
@@ -902,25 +1030,21 @@ void MiLightHttpServer::handleCreateAlias(RequestContext& request) {
     return;
   }
 
-  const String alias = body[F("alias")];
+  const String error = validateAliasRequest(settings, body, settings.groupIdAliases.end());
+  if (error.length() > 0) {
+    request.response.setCode(400);
+    request.response.json[F("error")] = error;
+    return;
+  }
+
+  const String alias = body[F("alias")].as<const char*>();
   const uint16_t deviceId = body[GroupStateFieldNames::DEVICE_ID];
   const uint8_t groupId = body[GroupStateFieldNames::GROUP_ID];
   const MiLightRemoteType deviceType =
     MiLightRemoteTypeHelpers::remoteTypeFromString(body[GroupStateFieldNames::DEVICE_TYPE].as<const char*>());
 
-  if (settings.groupIdAliases.find(alias) != settings.groupIdAliases.end()) {
-    char buffer[200];
-    snprintf_P(buffer, sizeof(buffer), PSTR("Alias already exists: %s"), alias.c_str());
-
-    request.response.setCode(400);
-    request.response.json[F("error")] = buffer;
-    return;
-  }
-
   settings.addAlias(alias.c_str(), BulbId(deviceId, groupId, deviceType));
-  saveSettings();
-
-  request.response.json[F("success")] = true;
+  saveSettings(request);
   request.response.json[F("id")] = settings.groupIdAliases[alias].id;
 }
 
@@ -928,8 +1052,7 @@ void MiLightHttpServer::handleDeleteAlias(RequestContext& request) {
   const size_t id = atoi(request.pathVariables.get("id"));
 
   if (settings.deleteAlias(id)) {
-    saveSettings();
-    request.response.json[F("success")] = true;
+    saveSettings(request);
   }
   else {
     request.response.setCode(404);
@@ -949,10 +1072,19 @@ void MiLightHttpServer::handleUpdateAlias(RequestContext& request) {
   }
   else {
     JsonObject body = request.getJsonBody().as<JsonObject>();
+
+    const String error = validateAliasRequest(settings, body, alias);
+    if (error.length() > 0) {
+      request.response.setCode(400);
+      request.response.json[F("error")] = error;
+      return;
+    }
+
     GroupAlias updatedAlias(alias->second);
 
     if (body.containsKey(F("alias"))) {
       strncpy(updatedAlias.alias, body[F("alias")].as<const char*>(), MAX_ALIAS_LEN);
+      updatedAlias.alias[MAX_ALIAS_LEN] = 0;
     }
 
     if (body.containsKey(GroupStateFieldNames::DEVICE_ID)) {
@@ -974,9 +1106,7 @@ void MiLightHttpServer::handleUpdateAlias(RequestContext& request) {
     }
 
     settings.groupIdAliases[updatedAlias.alias] = updatedAlias;
-    saveSettings();
-
-    request.response.json[F("success")] = true;
+    saveSettings(request);
   }
 }
 
@@ -1002,6 +1132,37 @@ void MiLightHttpServer::handleDeleteAliases(RequestContext& request) {
   request.response.json[F("success")] = true;
 }
 
+void MiLightHttpServer::handleUploadAliases(RequestContext& request) {
+  const __FlashStringHelper* error = nullptr;
+
+  if (!takeUpload(ALIASES_UPLOAD_FILE)) {
+    error = F("no aliases file received, or it could not be stored");
+  }
+  else {
+    File file = ProjectFS.open(ALIASES_UPLOAD_FILE, "r");
+    ReadBufferingStream bufferedReader{file, 64};
+    const bool valid = GroupAlias::isValidFile(bufferedReader);
+    file.close();
+
+    if (!valid) {
+      error = F("not a complete aliases file");
+    }
+    else if (!ProjectFS.rename(ALIASES_UPLOAD_FILE, ALIASES_FILE)) {
+      error = F("the aliases file could not be stored");
+    }
+  }
+
+  if (error != nullptr) {
+    ProjectFS.remove(ALIASES_UPLOAD_FILE);
+    request.response.setCode(400);
+    request.response.json[F("success")] = false;
+    request.response.json[F("error")] = error;
+    return;
+  }
+
+  handleUpdateAliases(request);
+}
+
 void MiLightHttpServer::handleUpdateAliases(RequestContext& request) {
   // buffer current aliases so we can mark any that were removed as deleted
   std::vector<GroupAlias> aliases;
@@ -1018,13 +1179,17 @@ void MiLightHttpServer::handleUpdateAliases(RequestContext& request) {
     }
   }
 
-  saveSettings();
-
-  request.response.json[F("success")] = true;
+  saveSettings(request);
 }
 
-void MiLightHttpServer::saveSettings() {
-  settings.save();
+// Saves and applies the changed settings, and answers the request
+void MiLightHttpServer::saveSettings(RequestContext& request) {
+  const bool saved = settings.save();
+  request.response.json[F("success")] = saved;
+  if (!saved) {
+    request.response.setCode(500);
+    request.response.json[F("error")] = F("could not be stored: the change is lost at the next restart");
+  }
 
   if (this->settingsSavedHandler) {
     this->settingsSavedHandler();
@@ -1042,7 +1207,11 @@ void MiLightHttpServer::handleSyncMqtt(RequestContext& request) {
 }
 
 void MiLightHttpServer::handleRestoreBackup(RequestContext& request) {
-  File backupFile = ProjectFS.open(BACKUP_FILE, "r");
+  File backupFile;
+
+  if (takeUpload(BACKUP_FILE)) {
+    backupFile = ProjectFS.open(BACKUP_FILE, "r");
+  }
 
   if (!backupFile) {
     request.response.setCode(400);
@@ -1078,6 +1247,9 @@ void MiLightHttpServer::handleRestoreBackup(RequestContext& request) {
         break;
       case BackupManager::RestoreStatus::INVALID_SETTINGS:
         request.response.json[F("message")] = F("Invalid backup file: settings contain invalid values");
+        break;
+      case BackupManager::RestoreStatus::SAVE_FAILED:
+        request.response.json[F("message")] = F("Failed to save the restored settings");
         break;
       default:
         request.response.json[F("message")] = F("Failed to restore backup");
@@ -1167,6 +1339,23 @@ void MiLightHttpServer::handleBatchUpdateGroups(RequestContext& request) {
     request.response.setCode(400);
     request.response.json[F("error")] = F("Must specify an array of gateways and updates");
     return;
+  }
+
+  // Check every gateway before sending anything, so that a bad request changes nothing
+  for (auto update : body) {
+    for (auto gateway : update[F("gateways")].as<JsonArray>()) {
+      const char* deviceType = gateway[F("device_type")].as<const char*>();
+
+      if (MiLightRemoteTypeHelpers::remoteTypeFromString(deviceType) == REMOTE_TYPE_UNKNOWN) {
+        char buffer[60];
+        snprintf_P(
+          buffer, sizeof(buffer), PSTR("Unknown device type: %s"), deviceType == nullptr ? "(missing)" : deviceType
+        );
+        request.response.setCode(400);
+        request.response.json[F("error")] = buffer;
+        return;
+      }
+    }
   }
 
   for (auto update : body) {

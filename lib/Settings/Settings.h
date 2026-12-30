@@ -53,6 +53,17 @@
 #  define ALIASES_FILE        "/aliases.bin"
 #  define BACKUP_FILE         "/backup.json"
 
+// save() writes these, then renames them over the real files
+#  define SETTINGS_TEMP_FILE "/config.json.tmp"
+#  define ALIASES_TEMP_FILE  "/aliases.bin.tmp"
+
+// A second copy of the settings file, for loadAtBoot()
+#  define SETTINGS_COPY_FILE "/config.json.bak"
+
+// Uploads are received here and only replace the real file once they are complete
+#  define SETTINGS_UPLOAD_FILE "/config.json.upload"
+#  define ALIASES_UPLOAD_FILE  "/aliases.bin.upload"
+
 #  define WEB_INDEX_FILENAME "/web/index.html"
 
 #  define MILIGHT_GITHUB_USER   "TohaUA"
@@ -197,15 +208,25 @@ public:
   bool isAutoRestartEnabled();
   size_t getAutoRestartPeriod();
 
+  // Loads the saved settings and aliases. An invalid field is skipped and keeps its default. If
+  // the settings file is not a JSON object, the settings are left as they are, the aliases are
+  // still loaded, and the result is false. The file is not rewritten in either case.
   static bool load(Settings& settings);
+
+  // load() for use at boot. If the settings file is missing or damaged, it is first replaced by
+  // the copy that save() keeps: without it the hub would run on defaults, with no login.
+  static bool loadAtBoot(Settings& settings);
   static bool loadAliases(Settings& settings);
 
   static RadioInterfaceType typeFromString(const String& s);
   static String typeToString(RadioInterfaceType type);
   static std::vector<RF24Channel> defaultListenChannels();
 
-  void save();
-  void serialize(Print& stream, const bool prettyPrint = false) const;
+  // Returns false if the settings and aliases were not both saved. Each file is then either the
+  // old or the new one, never a partial one.
+  bool save();
+  // Returns false if memory ran out, so that keys are missing from the output
+  bool serialize(Print& stream, const bool prettyPrint = false) const;
   // Resets every field to its default except the four passwords. patch() skips the "***"
   // sentinel, so a redacted document applied after this keeps the passwords currently in use.
   void resetPreservingPasswords();
@@ -213,6 +234,14 @@ public:
   void updateGatewayConfigs(JsonArray arr);
   String patch(JsonObject obj);
   String validate(JsonObject obj) const;
+  // Replaces and saves all settings: fields missing from the document return to their defaults,
+  // except passwords and aliases, which are kept. Returns an error, with nothing changed in memory
+  // or on disk, if the document is invalid or cannot be saved.
+  String replaceFrom(Stream& stream);
+  // The two steps of replaceFrom(), for settings inside a larger document. replaceAndSave()
+  // expects validated settings and clears owner, the document that holds them.
+  static String validateReplacement(JsonObject obj);
+  bool replaceAndSave(JsonObject obj, JsonDocument& owner);
   String mqttServer();
   uint16_t mqttPort();
   std::map<String, GroupAlias>::const_iterator
@@ -285,6 +314,15 @@ protected:
 
   void parseGroupIdAliases(JsonObject json);
   void dumpGroupIdAliases(JsonObject json);
+
+  bool saveFiles(bool config, bool aliases);
+
+  void applyFields(JsonObject obj);
+  // Applies what is valid and removes the rest from obj. Returns true if every field was valid.
+  bool patchValidFields(JsonObject obj);
+
+  static String validateFields(JsonObject obj);
+  static String validateWifiSsids(JsonObject obj, const String& currentSsid);
 
   static String validateStringLen(JsonObject obj, const __FlashStringHelper* key, size_t maxLen);
   static String validateRange(JsonObject obj, const __FlashStringHelper* key, long min, long max);

@@ -20,8 +20,10 @@
 #  include <RadioSwitchboard.h>
 #  include <PacketSender.h>
 #  include <HomeAssistantDiscoveryClient.h>
+#  include <DiscoveryPacer.h>
 #  include <TransitionController.h>
 #  include <ProjectWifi.h>
+#  include <WifiFailover.h>
 #  include <ESPTelnet.h>
 #  include <DebugSerial.h>
 #  include <AboutHelper.h>
@@ -91,59 +93,32 @@ ESPTelnet telnet;
 
 std::vector<std::shared_ptr<MiLightUdpServer>> udpServers;
 
-// Paces HA discovery messages: sends 1 per loop iteration instead of all at once
-struct DiscoveryPacer {
-  enum State { IDLE, SENDING_CONFIGS, REMOVING_OLD };
+DiscoveryPacer discoveryPacer(settings);
 
-  State state = IDLE;
-  std::map<String, GroupAlias>::const_iterator addIt;
-  std::map<String, GroupAlias>::const_iterator addEnd;
-  std::map<uint32_t, BulbId>::const_iterator removeIt;
-  std::map<uint32_t, BulbId>::const_iterator removeEnd;
-
-  void begin() {
-    if (settings.homeAssistantDiscoveryPrefix.length() == 0 || mqttClient == NULL) {
-      return;
-    }
-    addIt = settings.groupIdAliases.begin();
-    addEnd = settings.groupIdAliases.end();
-    removeIt = settings.deletedGroupIdAliases.begin();
-    removeEnd = settings.deletedGroupIdAliases.end();
-    state = SENDING_CONFIGS;
+/**
+ * Send the next HA discovery message, if any are left and MQTT is connected.
+ */
+void handleDiscovery() {
+  if (!discoveryPacer.isActive() || !mqttClient->isConnected()) {
+    return;
   }
 
-  void loop() {
-    if (state == IDLE || mqttClient == NULL)
-      return;
-
-    if (state == SENDING_CONFIGS) {
-      if (addIt != addEnd) {
-        HomeAssistantDiscoveryClient discoveryClient(settings, mqttClient);
-        discoveryClient.addConfig(addIt->first.c_str(), addIt->second.bulbId);
-        ++addIt;
-      }
-      else {
-        state = REMOVING_OLD;
-      }
-    }
-
-    if (state == REMOVING_OLD) {
-      if (removeIt != removeEnd) {
-        HomeAssistantDiscoveryClient discoveryClient(settings, mqttClient);
-        discoveryClient.removeConfig(removeIt->second);
-        ++removeIt;
-      }
-      else {
-        settings.deletedGroupIdAliases.clear();
-        state = IDLE;
-        // Republish all MQTT state after discovery
-        if (bulbStateUpdater != NULL) {
-          bulbStateUpdater->syncAll();
-        }
-      }
-    }
+  HomeAssistantDiscoveryClient discoveryClient(settings, mqttClient);
+  if (discoveryPacer.step(discoveryClient)) {
+    // Republish all MQTT state after discovery
+    bulbStateUpdater->syncAll();
   }
-} discoveryPacer;
+}
+
+/**
+ * Persist group state that has not been written yet, then restart.
+ */
+void flushAndRestart() {
+  if (stateStore) {
+    stateStore->flushAll();
+  }
+  ESP.restart();
+}
 
 /**
  * Set up UDP servers (both v5 and v6).  Clean up old ones if necessary.
@@ -255,6 +230,10 @@ void handleListen() {
       uint8_t readPacket[MILIGHT_MAX_PACKET_LENGTH];
       size_t packetLen = radios->read(readPacket);
 
+      if (packetLen == 0) {
+        continue;
+      }
+
       const MiLightRemoteConfig* remoteConfig =
         MiLightRemoteConfig::fromReceivedPacket(radio->config(), readPacket, packetLen);
 
@@ -296,6 +275,9 @@ void onUpdateEnd() {
  * Apply what's in the Settings object.
  */
 void applySettings() {
+  // Stop discovery before the client it publishes through is deleted. It starts over on connect.
+  discoveryPacer.reset();
+
   if (milightClient) {
     delete milightClient;
   }
@@ -307,6 +289,8 @@ void applySettings() {
     bulbStateUpdater = NULL;
   }
   if (stateStore) {
+    // The new store starts empty and reads from flash
+    stateStore->flushAll();
     delete stateStore;
   }
   if (packetSender) {
@@ -345,9 +329,11 @@ void applySettings() {
     });
 
     bulbStateUpdater = new BulbStateUpdater(settings, *mqttClient, *stateStore);
-    if (httpServer != NULL) {
-      httpServer->setBulbStateUpdater(bulbStateUpdater);
-    }
+  }
+
+  // Also when MQTT is disabled: the server must not keep the deleted updater
+  if (httpServer != NULL) {
+    httpServer->setBulbStateUpdater(bulbStateUpdater);
   }
 
   initMilightUdpServers();
@@ -499,9 +485,7 @@ void postConnectSetup() {
   httpServer->on("/description.xml", HTTP_GET, []() { SSDP.schema(httpServer->client()); });
   httpServer->begin();
 
-  if (bulbStateUpdater != NULL) {
-    httpServer->setBulbStateUpdater(bulbStateUpdater);
-  }
+  httpServer->setBulbStateUpdater(bulbStateUpdater);
 
   telnet.onInputReceived(onTelnetInput);
   telnet.begin(23);
@@ -634,7 +618,7 @@ void setup() {
     ProjectFS.begin();
   }
 
-  Settings::load(settings);
+  Settings::loadAtBoot(settings);
   ESPMH_SETUP_WIFI(settings);
   applySettings();
 
@@ -662,7 +646,7 @@ void setup() {
           break; // fall through to portal
         }
         DebugSerial.println(F("Both WiFi networks failed. Retrying..."));
-        delay(5000);
+        ledStatus->wait(5000);
       }
     }
   }
@@ -690,8 +674,8 @@ void setup() {
     wifiManager->setConfigPortalTimeoutCallback([]() {
       ledStatus->continuous(settings.ledModeWifiFailed);
       DebugSerial.println(F("Wifi config portal timed out.  Restarting..."));
-      delay(10000);
-      ESP.restart();
+      ledStatus->wait(10000);
+      flushAndRestart();
     });
 
     String ssid = "ESP" + String(getESPId());
@@ -707,18 +691,33 @@ void setup() {
 
 size_t i = 0;
 
+// Tracks the WiFi connection across loop() calls to detect drops and reconnects
+bool wifiWasConnected = false;
+WifiFailover wifiFailover;
+
+// Writing state files allocates; below this it could fail or crash
+const uint32_t MIN_FLUSH_HEAP_BLOCK = 2048;
+
+uint32_t largestFreeHeapBlock() {
+#  ifdef ESP8266
+  return ESP.getMaxFreeBlockSize();
+#  elif defined(ESP32)
+  return ESP.getMaxAllocHeap();
+#  endif
+}
+
 void loop() {
   // update LED with status
   ledStatus->handle();
 
   if (shouldRestart()) {
     DebugSerial.println(F("Auto-restart triggered. Restarting..."));
-    ESP.restart();
+    flushAndRestart();
   }
 
   if (wifiRestartPending && millis() - wifiRestartRequestedAt > 1000) {
     DebugSerial.println(F("Restarting to apply WiFi settings"));
-    ESP.restart();
+    flushAndRestart();
   }
 
   if (wifiManager) {
@@ -728,11 +727,17 @@ void loop() {
   if (WiFi.getMode() == WIFI_STA && WiFi.isConnected()) {
     onWifiConnected();
 
+    if (!wifiWasConnected) {
+      wifiWasConnected = true;
+      wifiFailover.onConnected(WiFi.SSID(), settings.wifiSsid, settings.wifiSsidSecondary);
+      ledStatus->continuous(settings.ledModeOperating);
+    }
+
     httpServer->handleClient();
     if (mqttClient) {
       mqttClient->handleClient();
       bulbStateUpdater->loop();
-      discoveryPacer.loop();
+      handleDiscovery();
     }
 
     for (auto& udpServer : udpServers) {
@@ -758,35 +763,27 @@ void loop() {
   }
   else if (initialized && WiFi.getMode() == WIFI_STA && !WiFi.isConnected()) {
     static unsigned long lastReconnectAttempt = 0;
-    static uint8_t retryCount = 0;
-    static bool onSecondary = false;
+
+    if (wifiWasConnected) {
+      wifiWasConnected = false;
+      ledStatus->continuous(settings.ledModeWifiFailed);
+    }
 
     if (millis() - lastReconnectAttempt > 5000) {
       lastReconnectAttempt = millis();
 
-      if (retryCount < 3) {
-        // Retry current SSID
-        DebugSerial.println(F("WiFi disconnected. Retrying current SSID..."));
-        WiFi.reconnect();
-        retryCount++;
+      if (wifiFailover.nextAttemptSwitches(settings.wifiSsid, settings.wifiSsidSecondary)) {
+        const bool useSecondary = wifiFailover.isOnSecondary();
+        const String& ssid = useSecondary ? settings.wifiSsidSecondary : settings.wifiSsid;
+        const String& pass = useSecondary ? settings.wifiPasswordSecondary : settings.wifiPassword;
+
+        DebugSerial.printf("Failing over to %s\n", ssid.c_str());
+        applyStaticIPConfig();
+        WiFi.begin(ssid.c_str(), pass.c_str());
       }
       else {
-        // Switch to the other SSID
-        retryCount = 0;
-        onSecondary = !onSecondary;
-        const String& ssid = onSecondary ? settings.wifiSsidSecondary : settings.wifiSsid;
-        const String& pass = onSecondary ? settings.wifiPasswordSecondary : settings.wifiPassword;
-
-        if (ssid.length() > 0) {
-          DebugSerial.printf("Failing over to %s\n", ssid.c_str());
-          applyStaticIPConfig();
-          WiFi.begin(ssid.c_str(), pass.c_str());
-        }
-        else {
-          // Other SSID not configured, flip back
-          onSecondary = !onSecondary;
-          WiFi.reconnect();
-        }
+        DebugSerial.println(F("WiFi disconnected. Retrying current SSID..."));
+        WiFi.reconnect();
       }
     }
   }
@@ -799,6 +796,9 @@ void loop() {
       DebugSerial.print(F("CRITICAL: Free heap "));
       DebugSerial.print(freeHeap);
       DebugSerial.println(F(" bytes, restarting"));
+      if (largestFreeHeapBlock() >= MIN_FLUSH_HEAP_BLOCK) {
+        flushAndRestart();
+      }
       ESP.restart();
     }
     else if (freeHeap < 8192) {

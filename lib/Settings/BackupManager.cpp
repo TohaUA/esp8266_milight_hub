@@ -54,30 +54,25 @@ BackupManager::RestoreStatus BackupManager::restoreBackup(Settings& settings, St
     return RestoreStatus::MISSING_SETTINGS;
   }
 
-  // Reset settings to defaults and apply from backup. Passwords survive the reset, so a
-  // backup edited to carry the "***" sentinel (which patch() skips) does not wipe them.
-  settings.resetPreservingPasswords();
-
   JsonObject settingsObj = doc[F("settings")].as<JsonObject>();
 
-  // Merge aliases into settings so patch() handles them via group_id_aliases
+  // Merge aliases into settings so they are handled via group_id_aliases
   if (doc[F("aliases")].is<JsonObject>()) {
     JsonObject aliases = doc[F("aliases")].as<JsonObject>();
     settingsObj[F("group_id_aliases")] = aliases;
   }
+  else if (!settingsObj.containsKey(F("group_id_aliases"))) {
+    // A restore replaces the aliases too, so a backup without any clears them
+    settingsObj[F("group_id_aliases")].to<JsonObject>();
+  }
 
-  String patchError = settings.patch(settingsObj);
-  if (patchError.length() > 0) {
-    DebugSerial.printf("ERROR: invalid settings in backup: %s\n", patchError.c_str());
-    // patch() applied nothing, but the reset above already cleared the live settings (auth,
-    // SSIDs, MQTT, aliases). Put back what is on disk so a rejected backup changes nothing.
-    Settings::load(settings);
+  // Validated before anything is touched, so a rejected backup changes nothing. Passwords given
+  // as the "***" sentinel keep their current values.
+  String validationError = Settings::validateReplacement(settingsObj);
+  if (validationError.length() > 0) {
+    DebugSerial.printf("ERROR: invalid settings in backup: %s\n", validationError.c_str());
     return RestoreStatus::INVALID_SETTINGS;
   }
-  settings.save();
 
-  // Reload to ensure aliases file is synced
-  Settings::load(settings);
-
-  return RestoreStatus::OK;
+  return settings.replaceAndSave(settingsObj, doc) ? RestoreStatus::OK : RestoreStatus::SAVE_FAILED;
 }

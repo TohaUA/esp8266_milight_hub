@@ -66,7 +66,7 @@ def code_settings():
     """Declared keys. Exits if one is declared but not both read and written."""
     keys = dict(re.findall(r'(\w+)\[\] PROGMEM = "(\w+)"', read("lib/Settings/Settings.h")))
     source = read("lib/Settings/Settings.cpp")
-    for function, exempt in (("patch", set()), ("serialize", {"GROUP_ID_ALIASES"})):
+    for function, exempt in (("applyFields", set()), ("serialize", {"GROUP_ID_ALIASES"})):
         body = re.search(rf"^\w+ Settings::{function}\(.*?^}}", source, re.S | re.M).group(0)
         unused = set(keys) - exempt - set(re.findall(r"SettingsKeys::(\w+)", body))
         if unused:
