@@ -15,6 +15,7 @@ import {
     FormField,
     FormItem,
     FormLabel,
+    FormMessage,
 } from "@/components/ui/form";
 import SimpleSelect from "@/components/ui/select-box";
 
@@ -195,6 +196,7 @@ const GroupStateFieldsSelector: React.FC<{}> = ({}) => {
                   }}
                 />
               </FormControl>
+              <FormMessage />
             </FormItem>
           )}
         />

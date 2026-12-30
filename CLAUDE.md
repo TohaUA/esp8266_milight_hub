@@ -29,6 +29,7 @@ pio test -e esp32 --upload-port /dev/cu.SLAB_USBtoUART --test-port /dev/cu.SLAB_
 cd web && npm install && npm run build    # Production (gzips into C++ headers)
 npm run build-dev                          # Dev build (still minified, no source maps; does NOT update dist/*.gz.h)
 npm run watch                              # Watch mode
+npm run typecheck                          # tsc --noEmit (esbuild does not check types)
 ```
 
 ```bash
@@ -111,6 +112,8 @@ Queues dirty bulb IDs in a `CircularBuffer<BulbId, 50>`. An update to group 0 al
 **WebSocket**: port 81, JSON messages. State updates broadcast as `{"s":{...state...}}` with normalized fields (STATE, COLOR_MODE, LEVEL, COLOR, KELVIN). Reconnects every 3s. Max 500 messages buffered client-side.
 
 **State management**: React Context providers — `LightProvider` (bulb states), `SettingsProvider` (device settings), `WebSocketProvider` (WS connection). No Redux/Zustand.
+
+**Settings page**: nothing is sent until the user presses Save. `settings-index.tsx` sends only the changed fields through `updateSettings()` in `SettingsProvider`, which also stores the saved values in the context. A refusal shows the hub's `error` text on the field named by its `<key>:` prefix, or in the save bar; if the user has left the page or undone the edits by then, it is shown as a toast. The pure logic is in `web/lib/settings-form.ts`. In the form a stored password is `null` (shown empty, placeholder "unchanged"), and `""` means no password; `null` is never sent for a password.
 
 **Path aliases**: `@/` maps to project root web dirs — `@/components/` → `web/components/`, `@/lib/` → `web/lib/`, `@/api/` → `web/api/`, `@/hooks/` → `web/hooks/` (configured only in `web/tsconfig.json` as `@/*` → `./*`; esbuild picks it up from there, `build.mjs` has no alias setting).
 
@@ -297,7 +300,7 @@ Called on startup and after every settings save over HTTP (`PUT /settings`, `POS
 
 1. **Web UI must be rebuilt into firmware**: changing `web/src/` requires `npm run build` to regenerate `dist/*.gz.h` headers. The `.build_web.py` pre-build script does this automatically on `pio run`, but only if `npm` is on the PATH; if the web build fails it prints a warning and the firmware ships the previously committed headers.
 
-2. **Password redaction round-trip**: `GET /settings` returns `"***"` for passwords (`GET /backup` does not redact). `PUT /settings` with `"***"` values are ignored (not saved). For `POST /settings` and `POST /backup`, `replaceAndSave()` copies the four current passwords into the new settings before applying the document. If you change the redaction logic in `serveSettings()`, keep that copy and the `"***"` skip in `applyFields()` in sync. In `load()`, never replace `resetPreservingPasswords()` with `settings = Settings()`.
+2. **Password redaction round-trip**: `GET /settings` returns `"***"` for passwords (`GET /backup` does not redact). `PUT /settings` with `"***"` values are ignored (not saved). For `POST /settings` and `POST /backup`, `replaceAndSave()` copies the four current passwords into the new settings before applying the document. If you change the redaction logic in `serveSettings()`, keep that copy and the `"***"` skip in `applyFields()` in sync. The web UI maps `"***"` to an empty field and sends a password only if the user typed a new one or pressed Remove (`web/lib/settings-form.ts`), so keep that in sync too. In `load()`, never replace `resetPreservingPasswords()` with `settings = Settings()`.
 
 3. **Remote type enum ordering**: `MiLightRemoteType` enum values are array indices into `MiLightRemoteConfig::ALL_REMOTES[]`. Adding a new type must go at the end with the next sequential value.
 

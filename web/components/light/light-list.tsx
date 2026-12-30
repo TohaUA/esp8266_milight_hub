@@ -22,6 +22,7 @@ import { z } from "zod";
 import { useToast } from "@/hooks/use-toast";
 import { useWebSocketContext } from "@/lib/websocket";
 import { useLightState } from "@/lib/light-state";
+import { saveErrorText } from "@/lib/settings-form";
 
 export function LightList() {
   const { lightStates, dispatch } = useLightState();
@@ -91,7 +92,7 @@ export function LightList() {
     } catch (error) {
       toast.toast({
         title: "Error adding light",
-        description: "Please try again",
+        description: saveErrorText(error),
         variant: "destructive",
       });
     }
@@ -128,17 +129,27 @@ export function LightList() {
     light: z.infer<typeof schemas.GatewayListItem>,
     newName: string
   ) => {
-    api.putAliasesId(
-      { alias: newName },
-      {
-        params: { id: light.device.id },
-      }
-    );
-    dispatch({
-      type: "UPDATE_LIGHT_NAME",
-      device: light.device,
-      name: newName,
-    });
+    api
+      .putAliasesId(
+        { alias: newName },
+        {
+          params: { id: light.device.id },
+        }
+      )
+      .then(() => {
+        dispatch({
+          type: "UPDATE_LIGHT_NAME",
+          device: light.device,
+          name: newName,
+        });
+      })
+      .catch((error) => {
+        toast.toast({
+          title: "Could not rename the light",
+          description: saveErrorText(error),
+          variant: "destructive",
+        });
+      });
   };
 
   const handleToggleAll = () => {

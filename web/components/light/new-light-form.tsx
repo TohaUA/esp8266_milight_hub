@@ -25,7 +25,12 @@ import { RemoteTypeDescriptions } from "@/components/light/remote-data";
 import { schemas } from "@/api";
 
 const schema = z.object({
-  name: z.string().min(1, { message: "Name is required." }),
+  name: z
+    .string()
+    .min(1, { message: "Name is required." })
+    .refine((name) => new TextEncoder().encode(name).length <= 32, {
+      message: "Name is too long: at most 32 bytes (about 16 Cyrillic letters).",
+    }),
   device_type: z.nativeEnum(schemas.RemoteType.Values),
   device_id: z.string().regex(/^(0x[0-9A-Fa-f]+|[0-9]+)$/, {
     message:

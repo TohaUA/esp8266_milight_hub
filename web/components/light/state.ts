@@ -69,7 +69,7 @@ export function reducer(
         ...state,
         lights: state.lights.map((light) => ({
           ...light,
-          state: action.payload,
+          state: { ...light.state, ...action.payload },
         })),
       };
     case "SET_LIGHTS":

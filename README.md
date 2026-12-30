@@ -261,7 +261,7 @@ If for whatever reason you wish to integrate with this hub using the UDP protoco
 1. Configure the remote ID you want to associate with this gateway. If you're wanting to mimic an existing gateway, use the "Sniffer" tab while the existing gateway is sending commands to snag its ID.
 1. Choose a UDP port for the gateway -- it shouldn't matter, maybe choose something in the 5000 range.
 1. Choose v5 or v6 based on your integration requirements.
-1. Press "Save Changes".
+1. Press "Save".
 
 The UDP protocol is documented [in this handy github archive](https://github.com/BKrajancic/LimitlessLED-DevAPI/). Version 6 has support for the newer RGB+CCT bulbs and also includes response packets, which can theoretically improve reliability. Version 5 has much smaller packets and is probably lower latency.
 

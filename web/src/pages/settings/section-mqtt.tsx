@@ -1,7 +1,7 @@
 import * as React from "react";
 import { NavChildProps } from "@/components/ui/sidebar-pill-nav";
 import { FieldSection, FieldSections } from "./form-components";
-import { FieldValues, useFormContext, useWatch } from "react-hook-form";
+import { FieldValues, useFormContext } from "react-hook-form";
 import { useState, useEffect } from "react";
 import {
   FormField,
@@ -62,9 +62,6 @@ const TopicFieldsSelector: React.FC<{}> = ({}) => {
           shouldTouch: true,
         });
       }
-      form.handleSubmit((data) => {
-        console.log(data);
-      })();
     }
   };
 
@@ -142,11 +139,8 @@ const TopicFieldsSelector: React.FC<{}> = ({}) => {
 };
 
 export const MQTTConnectionSection: React.FC<{}> = () => {
-  const { about, reloadAbout, isLoadingAbout } = useSettings();
+  const { settings, about, reloadAbout, isLoadingAbout } = useSettings();
   const { toast } = useToast();
-  const [mqttServer, mqttUsername, mqttPassword] = useWatch({
-    name: ["mqtt_server", "mqtt_username", "mqtt_password"],
-  });
   const [hasChanged, setHasChanged] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
 
@@ -167,24 +161,16 @@ export const MQTTConnectionSection: React.FC<{}> = () => {
     }
   };
 
+  // The hub reconnects to MQTT after every save: give it a moment, then refresh the status
   useEffect(() => {
-    let timeoutId: NodeJS.Timeout;
     setHasChanged(true);
-
-    const debouncedReload = () => {
-      clearTimeout(timeoutId);
-      timeoutId = setTimeout(() => {
-        if (mqttServer) {
-          reloadAbout();
-          setHasChanged(false);
-        }
-      }, 2000);
-    };
-
-    debouncedReload();
+    const timeoutId = setTimeout(() => {
+      reloadAbout();
+      setHasChanged(false);
+    }, 2000);
 
     return () => clearTimeout(timeoutId);
-  }, [mqttServer, mqttUsername, mqttPassword]);
+  }, [settings]);
 
   const mqttStatus = about?.mqtt?.status ?? "Unknown";
   const isConnected = about?.mqtt?.connected;

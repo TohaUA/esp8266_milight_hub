@@ -9,8 +9,8 @@ import React, {
 import { z } from "zod";
 import { api, schemas } from "@/api";
 import { useLightState } from "./light-state";
+import { mergeSavedSettings, Settings } from "./settings-form";
 
-type Settings = z.infer<typeof schemas.Settings>;
 type About = z.infer<typeof schemas.About>;
 
 interface SettingsContextType {
@@ -19,7 +19,9 @@ interface SettingsContextType {
 
   about: About | null;
   isLoadingAbout: boolean;
-  updateSettings: (newSettings: Partial<Settings>) => void;
+  /** Sends only the given fields. Rejects if the hub refuses them or cannot be reached. */
+  updateSettings: (update: Partial<Settings>) => Promise<void>;
+  reloadSettings: () => Promise<void>;
   theme: "light" | "dark";
   toggleTheme: () => void;
   reloadAbout: () => void;
@@ -78,10 +80,16 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({
     }
   }, [lightStates.isLoading, isLoading]);
 
-  const updateSettings = (newSettings: Partial<Settings>) => {
-    const updatedSettings = { ...settings, ...newSettings };
-    setSettings(updatedSettings);
-    api.putSettings(updatedSettings);
+  const updateSettings = async (update: Partial<Settings>) => {
+    const response = await api.putSettings(update);
+    if (!response.success) {
+      throw new Error(response.error || "The hub did not save the settings");
+    }
+    setSettings((current) => mergeSavedSettings(current, update));
+  };
+
+  const reloadSettings = async () => {
+    setSettings(await api.getSettings());
   };
 
   const toggleTheme = () => {
@@ -104,6 +112,7 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({
         settings,
         about,
         updateSettings,
+        reloadSettings,
         isLoading,
         isLoadingAbout,
         theme,
