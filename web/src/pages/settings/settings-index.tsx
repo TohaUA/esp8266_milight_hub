@@ -31,6 +31,7 @@ import {
   toFormValues,
 } from "@/lib/settings-form";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { useLeaveWarning } from "@/lib/leave-warning";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 
@@ -43,31 +44,6 @@ const settingsNavItems: NavItem[] = [
   { title: "UDP", id: "udp" },
   { title: "System", id: "system" },
 ];
-
-// Asks before closing the tab or following a link to another page of the UI. Null: no question.
-function useLeaveWarning(question: string | null) {
-  useEffect(() => {
-    if (!question) return;
-
-    const onBeforeUnload = (e: BeforeUnloadEvent) => e.preventDefault();
-    const onClick = (e: MouseEvent) => {
-      if (e.metaKey || e.ctrlKey || e.shiftKey) return;
-      const link = (e.target as Element).closest("a[href^='#']");
-      if (!link || link.getAttribute("href") === window.location.hash) return;
-      if (!window.confirm(question)) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-    };
-
-    window.addEventListener("beforeunload", onBeforeUnload);
-    document.addEventListener("click", onClick, true);
-    return () => {
-      window.removeEventListener("beforeunload", onBeforeUnload);
-      document.removeEventListener("click", onClick, true);
-    };
-  }, [question]);
-}
 
 export default function SettingsPage() {
   const { settings, isLoading, updateSettings } = useSettings();
