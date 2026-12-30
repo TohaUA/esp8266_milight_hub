@@ -10,6 +10,8 @@ import { AlertTriangle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useSettings } from "@/lib/settings";
+import { saveErrorText } from "@/lib/settings-form";
+import { useLightState } from "@/lib/light-state";
 
 type SystemInfo = Awaited<ReturnType<typeof api.getAbout>>;
 
@@ -76,6 +78,8 @@ const ActionSection: React.FC = () => {
 
 const BackupsSection: React.FC = () => {
   const { toast } = useToast();
+  const { reloadSettings } = useSettings();
+  const { reloadLights } = useLightState();
   const [backupFile, setBackupFile] = React.useState<File | null>(null);
   const [busy, setBusy] = React.useState(false);
 
@@ -85,15 +89,30 @@ const BackupsSection: React.FC = () => {
     setBackupFile(file || null);
   };
 
+  // A restore replaces the settings and gives the lights new IDs. With the old ones, renaming or
+  // deleting a light could hit another light.
+  const refreshAfterRestore = async () => {
+    try {
+      await Promise.all([reloadLights(), reloadSettings()]);
+    } catch {
+      toast({
+        title: "Reload this page",
+        description:
+          "The backup was restored, but this page still shows the old lights and settings.",
+        variant: "destructive",
+      });
+    }
+  };
+
   const handleUploadBackup = async () => {
+    if (!backupFile) return;
+
     setBusy(true);
     toast({
       title: "Uploading backup",
       description: "Please wait while your backup is uploaded.",
       variant: "default",
     });
-
-    if (!backupFile) return;
 
     try {
       const response = await api.postBackup({ file: backupFile });
@@ -103,6 +122,7 @@ const BackupsSection: React.FC = () => {
           description: response.message,
           variant: "default",
         });
+        await refreshAfterRestore();
       } else {
         toast({
           title: "Error uploading backup",
@@ -113,8 +133,7 @@ const BackupsSection: React.FC = () => {
     } catch (error) {
       toast({
         title: "Error uploading backup",
-        description:
-          error instanceof Error ? error.message : "An unknown error occurred",
+        description: saveErrorText(error),
         variant: "destructive",
       });
     } finally {
@@ -140,7 +159,7 @@ const BackupsSection: React.FC = () => {
       </div>
       <div className="space-y-2">
         <h3 className="text-lg font-medium mt-10">Restore Backup</h3>
-        <form onSubmit={handleUploadBackup}>
+        <div>
           <div className="flex items-center space-x-2">
             <Input
               type="file"
@@ -152,16 +171,13 @@ const BackupsSection: React.FC = () => {
             />
             <Button
               disabled={!backupFile || busy}
-              onClick={(e) => {
-                e.preventDefault();
-                handleUploadBackup();
-              }}
+              onClick={handleUploadBackup}
               variant="secondary"
             >
               Upload Backup
             </Button>
           </div>
-        </form>
+        </div>
       </div>
     </div>
   );
@@ -274,7 +290,7 @@ const FirmwareSection: React.FC<{
 
       <div className="space-y-2">
         <h3 className="text-lg font-medium">Upload Firmware</h3>
-        <form onSubmit={handleUploadFirmware}>
+        <div>
           <div className="flex items-center space-x-2">
             <Input
               type="file"
@@ -286,16 +302,13 @@ const FirmwareSection: React.FC<{
             />
             <Button
               disabled={!firmwareFile || busy}
-              onClick={(e) => {
-                e.preventDefault();
-                handleUploadFirmware();
-              }}
+              onClick={handleUploadFirmware}
               variant="secondary"
             >
               Upload Firmware
             </Button>
           </div>
-        </form>
+        </div>
       </div>
 
       {!latestVersionInfo && (

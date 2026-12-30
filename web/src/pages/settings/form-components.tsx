@@ -19,6 +19,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Button } from "@/components/ui/button";
+import {
+  settingLabel,
+  SettingsFormValues,
+  SettingsKey,
+} from "@/lib/settings-form";
 
 export const extractSchemaType = (schema: z.ZodTypeAny): z.ZodTypeAny => {
   if (schema instanceof z.ZodOptional || schema instanceof z.ZodNullable) {
@@ -32,8 +38,52 @@ export const extractSchemaType = (schema: z.ZodTypeAny): z.ZodTypeAny => {
   return schema;
 };
 
-export type Settings = z.infer<typeof schemas.Settings>;
-export type SettingsKey = keyof typeof schemas.Settings.shape;
+export type Settings = SettingsFormValues;
+
+// The stored password is never shown: emptying the input goes back to "unchanged" (null), and
+// removing the password takes the explicit button.
+const PasswordFormControl: React.FC<{ field: SettingsKey }> = ({ field }) => {
+  const form = useFormContext<Settings>();
+  const isStored = form.formState.defaultValues?.[field] === null;
+
+  return (
+    <Controller
+      control={form.control}
+      name={field}
+      render={({ field: formField }) => {
+        const willBeRemoved = isStored && formField.value === "";
+        return (
+          <div className="flex items-center space-x-2">
+            <Input
+              type="password"
+              autoComplete="new-password"
+              {...formField}
+              value={(formField.value as string | null | undefined) ?? ""}
+              placeholder={
+                willBeRemoved
+                  ? "will be removed on save"
+                  : isStored
+                  ? "unchanged"
+                  : "not set"
+              }
+              onChange={(e) =>
+                formField.onChange(e.target.value || (isStored ? null : ""))
+              }
+            />
+            {isStored && (
+              <Button
+                variant="outline"
+                onClick={() => formField.onChange(willBeRemoved ? null : "")}
+              >
+                {willBeRemoved ? "Keep" : "Remove"}
+              </Button>
+            )}
+          </div>
+        );
+      }}
+    />
+  );
+};
 
 export const DynamicFormControl: React.FC<{
   field: keyof typeof schemas.Settings.shape;
@@ -43,6 +93,10 @@ export const DynamicFormControl: React.FC<{
   const form = useFormContext<Settings>();
   const fieldSchema = schemas.Settings.shape[field];
   const fieldType = extractSchemaType(fieldSchema);
+
+  if (fieldTypeOverride === "password") {
+    return <PasswordFormControl field={field} />;
+  }
 
   if (fieldType instanceof z.ZodString || fieldType instanceof z.ZodNumber) {
     let inputType = fieldTypeOverride || "text";
@@ -92,7 +146,10 @@ export const DynamicFormControl: React.FC<{
               type="single"
               variant="outline"
               onValueChange={(value) => {
-                formField.onChange(value);
+                // Empty when the selected item is clicked again
+                if (value) {
+                  formField.onChange(value);
+                }
               }}
               onBlur={() => {}}
               value={formField.value as string}
@@ -148,7 +205,10 @@ export const DynamicFormControl: React.FC<{
             type="single"
             variant="outline"
             onValueChange={(value) => {
-              formField.onChange(value === "true");
+              // Empty when the selected item is clicked again
+              if (value) {
+                formField.onChange(value === "true");
+              }
               formField.onBlur();
             }}
             value={formField.value ? "true" : "false"}
@@ -210,10 +270,7 @@ export const StandardFormField: React.FC<{
         <FormItem className={className}>
           <FormLabel className="flex items-center h-8">
             <span>
-              {nameOverride ||
-                field
-                  .replace(/_/g, " ")
-                  .replace(/\b\w/g, (l) => l.toUpperCase())}
+              {nameOverride || settingLabel(field)}
             </span>
             {fieldState.isDirty && (
               <span className="text-lg text-muted-foreground ml-1">*</span>

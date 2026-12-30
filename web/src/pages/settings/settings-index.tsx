@@ -1,16 +1,12 @@
 import * as React from "react";
 import { FormProvider, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
 import {
-  NavChildProps,
   NavItem,
   SidebarPillNav,
 } from "@/components/ui/sidebar-pill-nav";
-import { api, schemas } from "@/api";
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
-import { extractSchemaType, SettingsKey } from "./form-components";
 import { MQTTSettings } from "./section-mqtt";
 import { HardwareSettings } from "./section-hardware";
 import { NetworkSettings } from "./section-network";
@@ -18,16 +14,26 @@ import { SystemSettings } from "./section-system";
 import { RadioSettings } from "./section-radio";
 import { StateSettings } from "./section-state";
 import { UDPSettings } from "./section-udp";
-function debounce<T extends (...args: any[]) => any>(fn: T, ms: number): T {
-  let timer: ReturnType<typeof setTimeout>;
-  return ((...args: any[]) => {
-    clearTimeout(timer);
-    timer = setTimeout(() => fn(...args), ms);
-  }) as any as T;
-}
 import { useSettings } from "@/lib/settings";
-
-type Settings = z.infer<typeof schemas.Settings>;
+import {
+  changesWifi,
+  collectUpdate,
+  fieldErrorText,
+  isSettingsKey,
+  pendingEdits,
+  saveErrorField,
+  saveErrorText,
+  settingLabel,
+  Settings,
+  settingsErrorMap,
+  settingsFormSchema,
+  SettingsFormValues,
+  toFormValues,
+} from "@/lib/settings-form";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { useLeaveWarning } from "@/lib/leave-warning";
+import { Button } from "@/components/ui/button";
+import { useToast } from "@/hooks/use-toast";
 
 const settingsNavItems: NavItem[] = [
   { title: "Network", id: "network" },
@@ -40,73 +46,127 @@ const settingsNavItems: NavItem[] = [
 ];
 
 export default function SettingsPage() {
-  const { settings, isLoading } = useSettings();
+  const { settings, isLoading, updateSettings } = useSettings();
+  const { toast, dismiss } = useToast();
+  const [isSaving, setIsSaving] = useState(false);
+  // A failure that belongs to no field; the others are shown as field errors
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [discardCount, setDiscardCount] = useState(0);
+  const sentUpdate = useRef<Partial<Settings> | null>(null);
+  // False once the user has left the page or undone the edits
+  const isSaveBarShown = useRef(false);
 
-  const form = useForm<Settings>({
-    resolver: zodResolver(schemas.Settings),
-    defaultValues: {} as Settings,
-    mode: "onBlur",
+  const form = useForm<SettingsFormValues>({
+    resolver: zodResolver(settingsFormSchema, { errorMap: settingsErrorMap }),
+    defaultValues: {} as SettingsFormValues,
+    mode: "onChange",
   });
 
-  const wifiFields = new Set([
-    "wifi_ssid",
-    "wifi_password",
-    "wifi_ssid_secondary",
-    "wifi_password_secondary",
-    "wifi_static_ip",
-    "wifi_static_ip_gateway",
-    "wifi_static_ip_netmask",
-    "wifi_dns",
-    "wifi_portal_on_fail",
-  ]);
+  const { dirtyFields, errors } = form.formState;
+  const dirtyKeys = Object.keys(dirtyFields).filter(isSettingsKey);
+  const hasChanges = dirtyKeys.length > 0;
+  const errorTexts = Object.entries(errors).flatMap(([key, error]) => {
+    const text = fieldErrorText(error);
+    if (!text || !isSettingsKey(key)) return [];
+    // The hub's own text already names the field
+    return [error?.type === "hub" ? text : `${settingLabel(key)}: ${text}`];
+  });
 
-  const debouncedOnSubmit = useCallback(
-    debounce(() => {
-      const update: Partial<Settings> = {};
-      const dirtyFields = form.formState.dirtyFields;
-
-      for (const field in dirtyFields) {
-        update[field as keyof Settings] = form.getValues(field);
-      }
-
-      if (Object.keys(update).length === 0) return;
-
-      const hasWifiChange = Object.keys(update).some((f) => wifiFields.has(f));
-
-      if (hasWifiChange) {
-        const confirmed = window.confirm(
-          "Changing WiFi settings will restart the device. " +
-            "If the new credentials are wrong, the device may become unreachable. Continue?"
-        );
-        if (!confirmed) {
-          form.reset(form.getValues());
-          return;
-        }
-      }
-
-      api.putSettings(update).then(() => {
-        form.reset(form.getValues());
-      });
-    }, 300),
-    [form]
+  useLeaveWarning(
+    isSaving
+      ? "Settings are still being saved, and leaving will not stop that. " +
+          "Leave this page and discard any later changes?"
+      : hasChanges
+      ? "Leave this page and discard unsaved settings?"
+      : null
   );
 
   useEffect(() => {
-    const subscription = form.watch((value, { name }) => {
-      if (!name || !(name in schemas.Settings.shape)) {
+    isSaveBarShown.current = hasChanges;
+    if (!hasChanges) {
+      setSaveError(null); // It was about edits that are gone
+    }
+    return () => {
+      isSaveBarShown.current = false;
+    };
+  }, [hasChanges]);
+
+  // Runs on load and after each save
+  useEffect(() => {
+    if (!settings) return;
+
+    const edits = pendingEdits(
+      form.getValues(),
+      dirtyKeys,
+      sentUpdate.current
+    );
+    sentUpdate.current = null;
+
+    form.reset(toFormValues(settings));
+    for (const [key, value] of Object.entries(edits)) {
+      form.setValue(key, value, { shouldDirty: true, shouldValidate: true });
+    }
+  }, [settings]);
+
+  const save = async () => {
+    if (!hasChanges || isSaving) return;
+
+    setIsSaving(true);
+    setSaveError(null);
+    dismiss(); // "Settings saved" from an earlier save
+    let update: Partial<Settings> = {};
+    try {
+      // Only the changed fields: an odd value already stored on the hub must not block a save
+      if (!(await form.trigger(dirtyKeys))) return;
+
+      update = collectUpdate(form.getValues(), dirtyKeys);
+      const restarts = changesWifi(update);
+      if (
+        restarts &&
+        !window.confirm(
+          "Changing WiFi settings will restart the device. " +
+            "If the new credentials are wrong, the device may become unreachable. Continue?"
+        )
+      ) {
         return;
       }
 
-      debouncedOnSubmit();
-    });
-    return () => subscription.unsubscribe();
-  }, [form]);
-
-  useEffect(() => {
-    if (settings) {
-      form.reset(settings);
+      sentUpdate.current = update;
+      await updateSettings(update);
+      toast({
+        title: "Settings saved",
+        description: restarts ? "The device is restarting." : undefined,
+      });
+    } catch (error) {
+      sentUpdate.current = null;
+      const text = saveErrorText(error);
+      if (!isSaveBarShown.current) {
+        toast({
+          title: "Settings not saved",
+          description: text,
+          variant: "destructive",
+        });
+        return;
+      }
+      const field = saveErrorField(text, update);
+      if (field) {
+        form.setError(field, { type: "hub", message: text });
+      } else {
+        setSaveError(text);
+      }
+    } finally {
+      setIsSaving(false);
     }
-  }, [settings]);
+  };
+
+  const discard = () => {
+    if (settings) {
+      form.reset(toFormValues(settings));
+    }
+    setSaveError(null);
+    // The preset selectors read the form once, when they mount
+    setDiscardCount(discardCount + 1);
+  };
 
   return isLoading ? (
     <div className="flex justify-center h-screen space-x-4">
@@ -122,21 +182,46 @@ export default function SettingsPage() {
   ) : (
     <FormProvider {...form}>
       <form
-        onBlur={debouncedOnSubmit}
         onSubmit={(e) => {
           e.preventDefault();
-          form.handleSubmit(debouncedOnSubmit)();
+          save();
         }}
       >
         <SidebarPillNav items={settingsNavItems}>
           <NetworkSettings navId="network" />
           <HardwareSettings navId="hardware" />
-          <MQTTSettings navId="mqtt" />
+          <MQTTSettings key={`mqtt-${discardCount}`} navId="mqtt" />
           <RadioSettings navId="radio" />
-          <StateSettings navId="state" />
+          <StateSettings key={`state-${discardCount}`} navId="state" />
           <UDPSettings navId="udp" />
           <SystemSettings navId="system" />
         </SidebarPillNav>
+        {hasChanges && (
+          <div className="sticky bottom-0 z-10 mt-8 space-y-4 border-t bg-background py-4">
+            {(saveError || errorTexts.length > 0) && (
+              <Alert variant="destructive">
+                <AlertTitle>Settings not saved</AlertTitle>
+                <AlertDescription>
+                  {saveError && <p>{saveError}</p>}
+                  {errorTexts.map((text) => (
+                    <p key={text}>{text}</p>
+                  ))}
+                </AlertDescription>
+              </Alert>
+            )}
+            <div className="flex items-center space-x-2">
+              <Button type="submit" disabled={isSaving}>
+                {isSaving ? "Saving..." : "Save"}
+              </Button>
+              <Button variant="outline" onClick={discard} disabled={isSaving}>
+                Discard
+              </Button>
+              <span className="text-sm text-muted-foreground">
+                You have unsaved changes
+              </span>
+            </div>
+          </div>
+        )}
       </form>
     </FormProvider>
   );

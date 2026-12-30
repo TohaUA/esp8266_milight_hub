@@ -8,6 +8,7 @@ type LightState = z.infer<typeof schemas.GatewayListItem>;
 interface LightContextType {
   lightStates: { lights: LightState[]; isLoading: boolean };
   dispatch: React.Dispatch<any>;
+  reloadLights: () => Promise<void>;
 }
 
 const LightContext = createContext<LightContextType | null>(null);
@@ -18,16 +19,17 @@ export const LightProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     isLoading: true,
   });
 
+  const reloadLights = async () => {
+    const response = await api.getGateways();
+    dispatch({ type: "SET_LIGHTS", lights: response });
+  };
+
   useEffect(() => {
-    const loadInitialState = async () => {
-      const response = await api.getGateways();
-      dispatch({ type: "SET_LIGHTS", lights: response });
-    };
-    loadInitialState();
+    reloadLights();
   }, []);
 
   return (
-    <LightContext.Provider value={{ lightStates, dispatch }}>
+    <LightContext.Provider value={{ lightStates, dispatch, reloadLights }}>
       {children}
     </LightContext.Provider>
   );

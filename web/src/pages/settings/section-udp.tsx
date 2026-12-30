@@ -1,7 +1,8 @@
 import * as React from "react";
 import { NavChildProps } from "@/components/ui/sidebar-pill-nav";
 import { FieldSection, FieldSections, Settings } from "./form-components";
-import { useForm, useFormContext } from "react-hook-form";
+import { useController, useFormContext } from "react-hook-form";
+import { fieldErrorText } from "@/lib/settings-form";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -15,37 +16,32 @@ const PROTOCOL_OPTIONS = [
 type GatewayConfig = number[];
 
 export const GatewayConfigsSettings: React.FC = () => {
-  const { setValue, getValues } = useFormContext<Settings>();
-  const [configs, setConfigs] = React.useState<GatewayConfig[]>(
-    () => getValues("gateway_configs") || []
-  );
-  const [isDirty, setIsDirty] = React.useState(false);
+  const { control } = useFormContext<Settings>();
+  const { field, fieldState } = useController({
+    control,
+    name: "gateway_configs",
+  });
+  const configs: GatewayConfig[] = field.value ?? [];
+  const error = fieldErrorText(fieldState.error);
 
   const addConfig = () => {
-    setConfigs([...configs, [0, 0, 6]]);
-    setIsDirty(true);
+    field.onChange([...configs, [0, 0, 6]]);
   };
 
   const removeConfig = (index: number) => {
-    setConfigs(configs.filter((_, i) => i !== index));
-    setIsDirty(true);
+    field.onChange(configs.filter((_, i) => i !== index));
   };
 
-  const updateConfig = (index: number, field: 0 | 1 | 2, value: number) => {
-    const newConfigs = [...configs];
-    newConfigs[index][field] = value;
-    setConfigs(newConfigs);
-    setIsDirty(true);
+  const updateConfig = (index: number, column: 0 | 1 | 2, value: number) => {
+    field.onChange(
+      configs.map((config, i) =>
+        i === index ? config.map((v, c) => (c === column ? value : v)) : config
+      )
+    );
   };
 
-  const saveConfigs = () => {
-    setValue("gateway_configs", configs, {
-      shouldValidate: true,
-      shouldDirty: true,
-      shouldTouch: true,
-    });
-    setIsDirty(false);
-  };
+  // An emptied number input is NaN until something is typed
+  const inputValue = (value: number) => (Number.isNaN(value) ? "" : value);
 
   return (
     <FieldSections>
@@ -75,20 +71,25 @@ export const GatewayConfigsSettings: React.FC = () => {
           >
             <Input
               type="number"
-              value={config[0]}
+              value={inputValue(config[0])}
               onChange={(e) => updateConfig(index, 0, parseInt(e.target.value))}
               placeholder="Remote ID"
             />
             <Input
               type="number"
-              value={config[1]}
+              value={inputValue(config[1])}
               onChange={(e) => updateConfig(index, 1, parseInt(e.target.value))}
               placeholder="UDP Port"
             />
             <ToggleGroup
               type="single"
               value={config[2].toString()}
-              onValueChange={(value) => updateConfig(index, 2, parseInt(value))}
+              onValueChange={(value) => {
+                // Empty when the selected item is clicked again
+                if (value) {
+                  updateConfig(index, 2, parseInt(value));
+                }
+              }}
             >
               {PROTOCOL_OPTIONS.map((option) => (
                 <ToggleGroupItem key={option.value} value={option.value}>
@@ -110,12 +111,9 @@ export const GatewayConfigsSettings: React.FC = () => {
           </div>
         ))}
 
-        {/* Updated Add and Save buttons */}
-        <div className="flex justify-between mt-2">
-          <Button onClick={saveConfigs} disabled={!isDirty}>
-            Save Changes
-          </Button>
-        </div>
+        {error && (
+          <p className="text-sm font-medium text-destructive">{error}</p>
+        )}
 
         <div className="text-sm text-muted-foreground mt-4">
           <p>
