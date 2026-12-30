@@ -1,6 +1,10 @@
 name: Build
 
-on: [push]
+on:
+  push:
+    # Branches only: tags are built by release.yaml
+    branches:
+      - '**'
 
 permissions:
   contents: read
